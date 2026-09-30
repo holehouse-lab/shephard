@@ -26,7 +26,7 @@ class _SitesInterface:
                1        2          3       4      5   [      6            7        ...     n         ] 
             Unique_ID position site_type symbol value [key_1:value_1 key_2:value_2 ... key_n:value_n ]
     
-        Each line has six required values and then can have as many key:value pairs as may be
+        Each line has five required values and then can have as many key:value pairs as may be
         desired.
 
         Note that the first four arguments are required, while all of the 
@@ -52,7 +52,7 @@ class _SitesInterface:
             than this many bad lines are found an InterfaceException is
             raised even when skip_bad is True.
 
-        preauthorized_ids : list of str (default = None)
+        preauthorized_uids : list of str (default = None)
             List of unique_IDs that are allowed to be added to the sites
             dictionary. If None then all sites are allowed. Avoids parsing
             lines that are not needed into the interface objects
@@ -61,12 +61,13 @@ class _SitesInterface:
 
         bad_count = 0
 
-        if delimiter == ':':
-            raise InterfaceException('When parsing site file cannot use ":" as a delimeter because this is used to delimit key/value pairs (if provided)')
+        # number of lines skipped because their unique_ID was not preauthorized
+        # (used to warn when a file matches nothing in the Proteome)
+        self.n_unmatched = 0
 
+        interface_tools.validate_delimiter(delimiter, 'reading a sites file')
 
-        with open(filename,'r') as fh:
-            content = fh.readlines()
+        content = interface_tools.read_lines(filename, 'reading a sites file')
 
         # convert the preauthorized uids to a set for faster lookup
         if preauthorized_uids is not None:
@@ -83,7 +84,7 @@ class _SitesInterface:
             if interface_tools.is_comment_line(line):
                 continue
 
-            sline = line.strip().split(delimiter)
+            sline = interface_tools.split_line(line, delimiter)
 
             try:
                 unique_ID = sline[0].strip()
@@ -91,10 +92,17 @@ class _SitesInterface:
                 # check if UID associated with this line is found in the
                 # preauthorized list. If  not then skip this line
                 if preauthorized_uids is not None and unique_ID not in preauthorized_uids:
+                    self.n_unmatched = self.n_unmatched + 1
                     continue
+
+                if len(unique_ID) == 0:
+                    raise InterfaceException('unique_ID (column 1) is empty')
                 
                 position = int(sline[1].strip())
                 site_type = sline[2].strip()
+
+                if len(site_type) == 0:
+                    raise InterfaceException('site_type (column 3) is empty')
 
                 # this enables the symbol to be None if there is no symbolic
                 # information associated with a site. Note the writer emits
@@ -166,7 +174,7 @@ def add_sites_from_file(proteome, filename, delimiter='\t', return_dictionary=Fa
           1        2          3       4      5   [      6            7        ...     n         ] 
        Unique_ID position site_type symbol value [key_1:value_1 key_2:value_2 ... key_n:value_n ]
     
-    Each line has six required values and then can have as many key:value pairs as may be
+    Each line has five required values and then can have as many key:value pairs as may be
     desired.
 
 
@@ -188,7 +196,8 @@ def add_sites_from_file(proteome, filename, delimiter='\t', return_dictionary=Fa
         If set to true, this function will return the sites dictionary 
         and will NOT add that dictionary to the proteome - i.e. the 
         function basically becomes a parser for SHEPHARD-compliant        
-        sites files. 
+        sites files. Note that only lines whose unique_ID matches a
+        protein in the passed Proteome are included in the dictionary.
 
     safe : bool (default = True)
         If set to True then any exceptions raised during the site-adding 
@@ -211,7 +220,8 @@ def add_sites_from_file(proteome, filename, delimiter='\t', return_dictionary=Fa
 
     verbose : bool (default = True)
         Flag that defines how 'loud' output is. Will warn about errors 
-        on adding sites.
+        on adding sites, and if none of the lines in the file match a
+        protein in the Proteome.
         
     Returns
     ---------
@@ -232,6 +242,8 @@ def add_sites_from_file(proteome, filename, delimiter='\t', return_dictionary=Fa
                                       delimiter=delimiter,
                                       skip_bad=skip_bad,
                                       preauthorized_uids = proteome.proteins)
+
+    interface_tools.warn_if_nothing_matched(sites_interface.n_unmatched, len(sites_interface.data), filename, verbose)
 
     if return_dictionary:
         return sites_interface.data
@@ -307,6 +319,10 @@ def add_sites_from_dictionary(proteome, sites_dictionary, safe=True, verbose=Fal
     
     interface_tools.check_proteome(proteome, 'add_sites_from_dictionary (si_sites)')
 
+    # check the dictionary is correctly structured before we add anything,
+    # so malformed input fails cleanly rather than part-way through
+    interface_tools.check_annotation_dictionary(sites_dictionary, ['position', 'site_type', 'symbol', 'value'], 'add_sites_from_dictionary (si_sites)')
+
     # iterate the (typically smaller) dictionary rather than every protein
     # in the proteome; protein() is an O(1) dict lookup
     for unique_ID in sites_dictionary:
@@ -317,17 +333,11 @@ def add_sites_from_dictionary(proteome, sites_dictionary, safe=True, verbose=Fal
 
         for site in sites_dictionary[unique_ID]:
 
-            try:
-                position = site['position']
-                site_type = site['site_type']
-                symbol = site['symbol']
-                value = site['value']
-                try:
-                    ad = site['attributes']
-                except:
-                    ad = {}
-            except Exception:
-                raise InterfaceException(f'When sites dictionary for key [{unique_ID}] was unable to extract five distinct parametes. Entry is:\n{site}\n')
+            position = site['position']
+            site_type = site['site_type']
+            symbol = site['symbol']
+            value = site['value']
+            ad = site.get('attributes', {})
 
             # assuming we can read all five params try and add the site
             try:
@@ -365,14 +375,14 @@ def write_sites(proteome, filename, delimiter='\t', site_types=None):
     filename : str
         Filename that will be used to write the new sites file
 
-    site_type : str (default = None)
-        If provided, this is an identifier that allows you to specificy 
-        a specific site type to write out.
-
     delimiter : str (default = '\\t')
         Character (or characters) used to separate between fields. 
         Default is the tab character ('\\t'), which is recommended to 
         maintain compliance with default SHEPHARD file-reading functions.     
+
+    site_types : list (default = None)
+        If provided, a list of one or more site types (strings); only
+        Sites whose site_type is in this list are written out.
 
     Returns
     --------
@@ -383,13 +393,17 @@ def write_sites(proteome, filename, delimiter='\t', site_types=None):
 
     """
 
+    interface_tools.check_proteome(proteome, 'write_sites (si_sites)')
+    interface_tools.validate_delimiter(delimiter, 'write_sites (si_sites)')
+    interface_tools.check_output_file(filename, 'write_sites (si_sites)')
+
     # added so that we ensure site_types is a list if passed
     if site_types is not None:
         if type(site_types) is not list:
             raise InterfaceException('When passing a site_type this must be a list')
 
 
-    with open(filename, 'w') as fh:
+    with open(filename, 'w', encoding='utf-8') as fh:
         for protein in proteome:
             for s in protein.sites:
 
@@ -439,11 +453,14 @@ def write_sites_from_list(site_list, filename, delimiter='\t'):
 
     """
 
+    interface_tools.validate_delimiter(delimiter, 'write_sites_from_list (si_sites)')
+    interface_tools.check_output_file(filename, 'write_sites_from_list (si_sites)')
+
     # first check if items in the list are site objects
     for s in site_list:
         interface_tools.check_site(s, 'write_sites_from_list')
 
-    with open(filename, 'w') as fh:
+    with open(filename, 'w', encoding='utf-8') as fh:
 
         # for each site in the list
         for s in site_list:
@@ -482,12 +499,13 @@ def __build_site_line(s, delimiter):
 
     """
 
-    # systematically construct each line in the file 
+    # systematically construct each line in the file. Note the free-text
+    # fields are cleaned of the delimiter so the file can always be read back
     line = ''
-    line = line + str(s.protein.unique_ID) + delimiter
+    line = line + interface_tools.clean_string(s.protein.unique_ID, delimiter) + delimiter
     line = line + str(s.position) + delimiter
-    line = line + str(s.site_type) + delimiter                
-    line = line + str(s.symbol) + delimiter
+    line = line + interface_tools.clean_string(s.site_type, delimiter) + delimiter
+    line = line + interface_tools.clean_string(s.symbol, delimiter) + delimiter
 
     # note last required element has no trailing delimiter
     line = line + str(s.value) 
@@ -495,9 +513,11 @@ def __build_site_line(s, delimiter):
     if s.attributes:
         for k in s.attributes:
 
-            # note we clean the key as well as the value - a key containing a
-            # delimiter or a colon produces a file that cannot be read back in
-            atrbt = interface_tools.full_clean_string(s.attribute(k), delimiter)
+            # note the value is only cleaned of the delimiter (and newlines) - it
+            # may contain colons, since the reader splits each key:value pair on 
+            # the FIRST colon. The key, however, cannot contain a colon (or the
+            # delimiter), so it is cleaned of both
+            atrbt = interface_tools.clean_string(s.attribute(k), delimiter)
             key   = interface_tools.full_clean_string(k, delimiter)
             line = line + delimiter + f"{key}:{atrbt}"
 

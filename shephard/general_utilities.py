@@ -8,8 +8,10 @@ Contact: (g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
-from . import exceptions
-from shephard.exceptions import ShephardException
+import math
+import numbers
+
+from shephard.exceptions import UtilitiesException
 
 STANDARD_AAs = 'ACDEFGHIKLMNPQRSTVWY'
 
@@ -17,13 +19,35 @@ STANDARD_AAs = 'ACDEFGHIKLMNPQRSTVWY'
 ## ------------------------------------------------------------------------
 ##
 def valid_keyword(keywordname, kw, kwlist):
+    """
+    Function that checks a keyword argument is one of an allowed set of
+    options, raising an exception if not.
+
+    Parameters
+    ------------
+    keywordname : str
+        Name of the argument being checked (used in the error message).
+
+    kw : unknown
+        Value passed for the argument.
+
+    kwlist : list
+        List of allowed values.
+
+    Returns
+    -------
+    None
+        No return value, but raises a UtilitiesException if kw is not in
+        kwlist.
+
+    """
     if kw not in kwlist:
-        raise ShephardException(f"Provided keyword '{kw}' for argument {keywordname} but expected one of {kwlist!s}")
+        raise UtilitiesException(f"Provided keyword '{kw}' for argument {keywordname} but expected one of {kwlist!s}")
 
 
 ## ------------------------------------------------------------------------
 ##
-def cast_or_none(value, cast_type):
+def cast_or_none(value, cast_type, exception=UtilitiesException):
     """
     Function that takes a value and a type (cast_type). If the value is None
     the fuction returns None. Otherwise the the cast_type will try and cast 
@@ -32,17 +56,22 @@ def cast_or_none(value, cast_type):
     Parameters
     ------------
     value : unknown
-        Some kind of variable that can (hopefully) by 
+        Some kind of variable that can (hopefully) be cast to cast_type.
     
     cast_type : some type of castable type
         A Python type that could be used to cast a variable, such as str, int,
         float etc.
 
+    exception : Exception subclass (default = UtilitiesException)
+        Exception raised if the cast fails, which lets the caller raise the
+        exception appropriate to the object being built (e.g. a 
+        SiteException).
 
     Returns
     -------
-    
     None or casted type
+        None if value is None, otherwise the cast value.
+
     """
 
     if value is None:
@@ -53,26 +82,97 @@ def cast_or_none(value, cast_type):
         try:
             return cast_type(value)
         except Exception as e:
-            raise ShephardException(f'In cast_or_none unable to cast passed variable, error below:\n{e!s}')
-            
+            raise exception(f'Unable to cast [{value!r}] to {getattr(cast_type, "__name__", cast_type)}, error below:\n{e!s}')
+
+
+## ------------------------------------------------------------------------
+##
+def cast_position(position, exception=UtilitiesException, name='position'):
+    """
+    Function that validates a sequence position (or any other integer
+    index, such as a domain start/end) and returns it as a Python int.
+
+    Integers (including numpy integers), floats that are exactly integers
+    (e.g. 5.0 or np.float64(5.0)), and strings that parse as integers
+    (e.g. '5') are all accepted. Everything else - including floats with a
+    fractional part (which were previously silently truncated), NaN,
+    booleans and None - raises the passed exception.
+
+    Parameters
+    ------------
+    position : unknown
+        The value to be validated.
+
+    exception : Exception subclass (default = UtilitiesException)
+        Exception raised if the value is not a valid integer position.
+
+    name : str (default = 'position')
+        Name of the value (used in the error message).
+
+    Returns
+    -------
+    int
+        The position as a Python int. Note this function does NOT check the
+        position falls inside a protein.
+
+    """
+
+    # bool is a subclass of int, but True/False is never a meaningful position
+    if isinstance(position, bool):
+        raise exception(f'{name} must be an integer, but got a boolean [{position!r}]')
+
+    if isinstance(position, numbers.Integral):
+        return int(position)
+
+    if isinstance(position, numbers.Real):
+        if math.isfinite(position) and float(position).is_integer():
+            return int(position)
+        raise exception(f'{name} must be an integer, but got [{position!r}]')
+
+    if isinstance(position, str):
+        try:
+            return int(position.strip())
+        except ValueError:
+            pass
+
+    raise exception(f'{name} must be an integer, but got [{position!r}]')
 
 
 ## ------------------------------------------------------------------------
 ##
 def string_to_list_of_strings(inval):
     """
-    Function that converts a string or list of
-    strings to a list of strings. 
+    Function that converts a string, or a list/tuple/set of strings, into a
+    list of unique strings (preserving the order in which they first 
+    appear).
+
+    Parameters
+    ------------
+    inval : str or list/tuple/set of str
+        One or more strings.
+
+    Returns
+    -------
+    list of str
+        A list of strings with no duplicates.
 
     """
 
-    if type(inval) == str:
+    if isinstance(inval, str):
         return [inval]
-    elif type(inval) == list:
-        return inval
+
+    elif isinstance(inval, (list, tuple, set)):
+
+        for i in inval:
+            if not isinstance(i, str):
+                raise UtilitiesException(f'Expected either a single string or a list of strings, but the list contained [{i!r}]')
+
+        # remove duplicates (while preserving order) so the same annotation
+        # is never returned twice
+        return list(dict.fromkeys(inval))
 
     else:
-        raise exceptions.ShephardException('Expected either a single string or a list of strings')
+        raise UtilitiesException('Expected either a single string or a list of strings')
 
 
 
@@ -96,6 +196,9 @@ def numerical_average(l):
 
 
     """
+    if len(l) == 0:
+        raise UtilitiesException('Cannot compute the average of an empty collection')
+
     return numerical_sum(l)/len(l)
 
 

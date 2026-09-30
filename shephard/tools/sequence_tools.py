@@ -9,6 +9,8 @@ Holehouse Lab - Washington University in St. Louis
 """
 import re
 
+from shephard.exceptions import ShephardException
+
 ## ------------------------------------------------------------------------
 ##
 def build_mega_string(object_list, return_as_list=False): 
@@ -77,7 +79,7 @@ def find_string_positions(query, target, protein_indexing=True):
 
         1. ``'.'`` for wildcards (e.g. ``'L.P'`` would match an L and P around any other character
 
-        2. ``[A|C]`` for requiring matching of a subset of residues (e.g. residue A and C).
+        2. ``[AC]`` for requiring matching of a subset of residues (e.g. residue A or C).
 
     But the python re module has a fairly complex pattern matching
     ability
@@ -103,9 +105,17 @@ def find_string_positions(query, target, protein_indexing=True):
          Returns a list with the start positions
     
     """
+    # an empty query matches at every position (including one past the end
+    # of the target), which is never what is wanted
+    if not isinstance(query, str) or len(query) == 0:
+        raise ShephardException(f'query must be a non-empty string, but got [{query!r}]')
+
     if protein_indexing is True:
         offset = 1
     else:
         offset = 0
 
-    return [s.start() + offset for s in re.finditer(f'(?={query})', target)]
+    try:
+        return [s.start() + offset for s in re.finditer(f'(?={query})', target)]
+    except re.error as e:
+        raise ShephardException(f'query [{query}] is not a valid regular expression ({e})') from e

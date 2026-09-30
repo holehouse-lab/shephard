@@ -61,7 +61,7 @@ class Site:
 
 
         # absolute position in protein associated with the site
-        self._position  = int(position)
+        self._position  = general_utilities.cast_position(position, SiteException)
         
         # reference to the protein object from which the site was taken
         self._protein   = protein
@@ -69,19 +69,23 @@ class Site:
         # the site type identifier
         self._site_type = str(site_type)
 
-        # a numerical value associated with the site
-        self._value     = general_utilities.cast_or_none(value, float)
+        # a numerical value associated with the site. Note a value that 
+        # cannot be cast to a float raises a SiteException (previously the 
+        # base ShephardException, which the interfaces did not catch)
+        self._value     = general_utilities.cast_or_none(value, float, SiteException)
 
         # a symbol associated with the site
-        self._symbol    = general_utilities.cast_or_none(symbol, str)
+        self._symbol    = general_utilities.cast_or_none(symbol, str, SiteException)
 
         # verify that the attributes dictionary is a dictionary
         general_utilities.variable_is_dictionary(attributes, SiteException, 'attributes argument passed is not a dictionary', or_none=True)
         
+        # note we take a (shallow) copy so annotations built from the same
+        # attributes dictionary do not end up sharing (and mutating) it
         if attributes is None:
             self._attributes = {}
         else:
-            self._attributes = attributes
+            self._attributes = dict(attributes)
 
         # update the proteome if this is a novel type of site
         protein.proteome.__update_site_types(self._site_type)
@@ -168,10 +172,7 @@ class Site:
             Nothing but sets the value to be the new value
 
         """
-        if new_value is None:
-            self._value = None
-        else:
-            self._value = float(new_value)
+        self._value = general_utilities.cast_or_none(new_value, float, SiteException)
 
     ## ------------------------------------------------------------------------
     ##
@@ -246,8 +247,8 @@ class Site:
              of the valid names)
              
         safe : bool (default = True)
-            Flag which if true with throw an exception if an attribute 
-            with the same name already exists.
+            Flag which if true will throw an exception if the requested 
+            attribute is missing. If False, None is returned instead.
                         
         Returns
         ---------
@@ -393,8 +394,7 @@ class Site:
             +/- values around the site from which regions are taken.
 
         safe : bool (default = True)
-            If set to True, missing tracks trigger an exception, else they 
-            just return None.
+            Not currently used; retained for backwards compatibility.
 
         Returns
         ----------
@@ -458,7 +458,7 @@ class Site:
         ----------
         list
             Returns a list of floats that corresponds to the set of
-            residues associated with the domain of interest
+            residues around the site of interest
 
 
         """
@@ -477,7 +477,7 @@ class Site:
         # a symbols track has no values to slice into, so give a clear error
         # rather than letting a TypeError escape (this mirrors how Domains
         # handle the same mistake)
-        if t.values is None:
+        if t.track_type != 'values':
             raise SiteException(f'Requesting values from Track [{name}], but this is a symbols track - try get_track_symbols()')
 
         return t.values_region(p1, p2)
@@ -548,7 +548,7 @@ class Site:
         ----------
         list
             Returns a list of strs that corresponds to the set of 
-            residues associated with the domain of interest.
+            residues around the site of interest.
         """
 
         (p1, p2) = sequence_utilities.get_bounding_sites(self._position, offset, self._protein._len)
@@ -562,7 +562,7 @@ class Site:
             return None
 
         # ... and symmetrically, a values track has no symbols to slice into
-        if t.symbols is None:
+        if t.track_type != 'symbols':
             raise SiteException(f'Requesting symbols from Track [{name}], but this is a values track - try get_track_values()')
 
         return t.symbols_region(p1, p2)

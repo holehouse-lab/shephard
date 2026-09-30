@@ -86,18 +86,23 @@ def test_bug02_track_overwrite_does_not_leak_track_name():
 
 def test_bug02_track_overwrite_cannot_change_track_type():
     # a track name is consistently a values or a symbols track across a whole
-    # Proteome, so over-writing with the other type is an error - and must
-    # leave the pre-existing Track untouched
-    P = _proteome()
+    # Proteome, so over-writing with the other type while ANOTHER protein
+    # still holds a Track of that name is an error - and must leave the
+    # pre-existing Track untouched. (As of 0.2.5, if the Track being
+    # over-written is the only one with that name, its type can be changed;
+    # see test_bugfix_regressions_0_2_5.py)
+    P = _proteome(2)
     protein = P.protein('P0')
 
     protein.add_track('t1', values=[1]*len(SEQ))
+    P.protein('P1').add_track('t1', values=[1]*len(SEQ))
 
     with pytest.raises(ProteomeException):
         protein.add_track('t1', symbols='A'*len(SEQ), safe=False)
 
     assert protein.track('t1').track_type == 'values'
     assert P.track_names_to_track_type == {'t1': 'values'}
+    assert P._unique_track_names == {'t1': 2}
 
 
 def test_bug02_failed_track_overwrite_leaves_original_intact():

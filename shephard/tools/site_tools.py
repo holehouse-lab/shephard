@@ -29,15 +29,17 @@ def build_site_density_vector(protein, site_types=None, window_size=30, append_l
     protein : shephard.protein.Protein object
         Protein object over which sites are identified
 
-    site_type : str or list of strings
+    site_types : str or list of strings (default = None)
         One or more possible site_types that may be found in the protein. 
         Either a single string or a list of strings can be passed, allowing 
-        for one or more sites to be grouped together
+        for one or more sites to be grouped together. If None, all sites are
+        used.
 
-    window_size : int
-        Size of sliding window over which site density is calculated
+    window_size : int (default = 30)
+        Size of sliding window over which site density is calculated. Must
+        be an integer between 1 and the length of the protein.
 
-    append_leading_lagging : Bool
+    append_leading_lagging : Bool (default = True)
         Flag that if true will mean the function returns a numerical vector
         equal in length of the protein. If false, will return a shorter 
         vector and not add leading/lagging values.
@@ -79,8 +81,13 @@ def build_site_density_vector(protein, site_types=None, window_size=30, append_l
                 if s.site_type in site_types:
                     all_res[position - 1] = 1
                             
-    # a single window must fit inside the sequence, otherwise the density
-    # vector would be empty and downstream indexing would fail
+    # the window must be a positive integer (a zero window divides by zero, a
+    # negative one gives negative densities) and a single window must fit 
+    # inside the sequence, otherwise the density vector would be empty and 
+    # downstream indexing would fail
+    if isinstance(window_size, bool) or not isinstance(window_size, (int, np.integer)) or window_size < 1:
+        raise ShephardException(f'window_size must be a positive integer, but got [{window_size!r}]')
+
     if window_size > nres:
         raise ShephardException(f'window_size ({int(window_size)}) cannot be larger than the protein length ({int(nres)})')
 

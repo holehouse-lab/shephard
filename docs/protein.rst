@@ -5,11 +5,11 @@ Protein
 Protein overview
 ----------------------
 
-Protein objects are the major unit of data storage in SHEPHARD, and each `Proteomes <https://shephard.readthedocs.io/en/latest/proteome.html>`_ is made up of zero or more Protein object. Each Protein object is associated with one amino acid sequence, and a collection of various possible annotations outlined below.
+Protein objects are the major unit of data storage in SHEPHARD, and each :doc:`Proteome <proteome>` is made up of zero or more Protein objects. Each Protein object is associated with one amino acid sequence, and a collection of various possible annotations outlined below.
 
 Proteins contain four possible types of metadata:
 
-1. **Attributes**: Arbitrary key-value pairings, where the key must be a string and the value can be any Python object (``str``, ``int``, ``dict``, figure handle, simulation object, lambda function, or any other variable). While attributes with complex datatypes cannot be easily saved within SHEPHARD, simple datatypes (i.e. those that can be cast to strings) can be written and read using the `si_protein_attributes <https://shephard.readthedocs.io/en/latest/interfaces.html#si-protein-attributes>`_ module. 
+1. **Attributes**: Arbitrary key-value pairings, where the key must be a string and the value can be any Python object (``str``, ``int``, ``dict``, figure handle, simulation object, lambda function, or any other variable). While attributes with complex datatypes cannot be easily saved within SHEPHARD, simple datatypes (i.e. those that can be cast to strings) can be written and read using the ``si_protein_attributes`` module (see :doc:`interfaces`). 
 2. **Tracks**: Vectors that are the same length of the protein, are either numerical or symbolic, and contain residue-specific metadata projected over the whole sequence
 3. **Domains**: Continuous sub-regions within the protein
 4. **Sites**: Individual site positions within the protein
@@ -32,7 +32,7 @@ As an example:
     from shephard import Proteome
     P = Proteome()
 
-    # add a protein with the sequence AACCDDEEFF, the name 'my coold protein'
+    # add a protein with the sequence AACCDDEEFF, the name 'my cool protein'
     # and the unique_ID 'test1'
     P.add_protein('AACCDDEEFF', 'my cool protein', 'test1')
 
@@ -44,7 +44,7 @@ As an example:
     print(P.protein('test1').get_sequence_region(1,3))
     >>> AAC
 
-    # using get_residue to excise a specific residue; the second
+    # using residue() to excise a specific residue; the second
     # residue should be an A
     print(P.protein('test1').residue(2))
     >>> A

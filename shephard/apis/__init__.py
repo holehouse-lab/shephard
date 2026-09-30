@@ -11,3 +11,4 @@ Holehouse Lab - Washington University in St. Louis
 from . import uniprot
 from . import fasta
 from . import metapredict_api
+from . import albatross_api

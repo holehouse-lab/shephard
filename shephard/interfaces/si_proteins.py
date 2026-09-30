@@ -56,12 +56,9 @@ class _ProteinsInterface:
 
         bad_count = 0
 
-        if delimiter == ':':
-            raise InterfaceException('When parsing protein file cannot use ":" as a delimeter because this is used to delimit key/value pairs (if provided)')
+        interface_tools.validate_delimiter(delimiter, 'reading a proteins file')
 
-        with open(filename,'r') as fh:
-            content = fh.readlines()
-            
+        content = interface_tools.read_lines(filename, 'reading a proteins file')
 
         ID2protein = {}
         linecount = 0
@@ -74,14 +71,20 @@ class _ProteinsInterface:
             if interface_tools.is_comment_line(line):
                 continue
 
-            sline = line.strip().split(delimiter)
+            sline = interface_tools.split_line(line, delimiter)
 
             # try
             try:
                 unique_ID = sline[0].strip()
+
+                if len(unique_ID) == 0:
+                    raise InterfaceException('unique_ID (column 1) is empty')
                 
                 name = sline[1].strip()
                 sequence = sline[2].strip()
+
+                if len(sequence) == 0:
+                    raise InterfaceException('sequence (column 3) is empty')
 
                 # if some key/value pairs were included then parse these out one at a
                 # time. Note this sits INSIDE the try/except so a malformed attribute
@@ -226,42 +229,46 @@ def add_proteins_from_dictionary(proteome, protein_dictionary, safe=True, verbos
     Parameters
     ----------
     proteome : Proteome
-        Proteome object to which attributes will be added
+        Proteome object to which proteins will be added
 
     protein_dictionary : dict
-        Dictionary that defines proteins. The keys for this dictionary is 
-        a unique protein IDs and the values is a list of dictionaries. Each 
-        of THOSE sub dictionaries contains key-value pairs are described 
-        above.
+        Dictionary that defines proteins. The keys for this dictionary are
+        unique protein IDs and the values are dictionaries with the 
+        key-value pairs described above.
 
     safe : bool (default = True)
         If set to True then any exceptions raised during the protein-adding 
-        process are acted on. If set to False, exceptions simply mean the 
-        protein_attribute in question is skipped. Note if set to False, 
-        pre-existing protein_attributes with the same name would be silently 
-        overwritten (although this is not consider an error), while overwriting 
-        will trigger an exception. 
-               
-        The only reason protein attribute addition could fail is if the 
-        attribute already exists, so this is effectively a flag to define 
-        if pre-existing attributes should be overwritten (False) or not (True).
-        Default = True.
+        process are raised, including trying to add a protein whose 
+        unique_ID is already in the Proteome. If set to False, a protein 
+        that cannot be added is skipped, and a protein whose unique_ID is 
+        already in the Proteome is silently overwritten.
     
     verbose : bool (default = True)
         Flag that defines how 'loud' output is. Will warn about errors on 
-        adding attributes.
+        adding proteins.
 
 
     Returns
     -----------
     None
-        No return value, but attributes are added to proteins in the Proteome 
-        object passed as the first argument.
+        No return value, but proteins are added to the Proteome object 
+        passed as the first argument.
             
     """
 
     # check first argument is a Proteome
-    interface_tools.check_proteome(proteome, 'add_protein_from_dictionary (si_proteins)')
+    interface_tools.check_proteome(proteome, 'add_proteins_from_dictionary (si_proteins)')
+
+    if not isinstance(protein_dictionary, dict):
+        raise InterfaceException(f'add_proteins_from_dictionary (si_proteins): expected a dictionary mapping unique_IDs to protein dictionaries, but got an object of type [{type(protein_dictionary).__name__}]')
+
+    for UID, entry in protein_dictionary.items():
+        if not isinstance(entry, dict):
+            raise InterfaceException(f'add_proteins_from_dictionary (si_proteins): the entry for unique_ID [{UID}] must be a dictionary, but got an object of type [{type(entry).__name__}]')
+
+        missing = [k for k in ['name', 'sequence'] if k not in entry]
+        if len(missing) > 0:
+            raise InterfaceException(f'add_proteins_from_dictionary (si_proteins): the entry for unique_ID [{UID}] is missing the required key(s) {missing}')
 
     if safe is False:
         force_overwrite = True
@@ -273,10 +280,7 @@ def add_proteins_from_dictionary(proteome, protein_dictionary, safe=True, verbos
             
         # if attributes are included read these out. Note we expect
         # ats to be a dictionary
-        try:
-            ats = protein_dictionary[UID]['attributes']
-        except:
-            ats = None
+        ats = protein_dictionary[UID].get('attributes', None)
                 
         s = protein_dictionary[UID]['sequence']
 
@@ -287,7 +291,7 @@ def add_proteins_from_dictionary(proteome, protein_dictionary, safe=True, verbos
         try:
             proteome.add_protein(s, n, UID, attributes=ats, force_overwrite=force_overwrite)
         except (ProteinException, ProteomeException) as e:
-            msg=f'- skipping protein {UID} (name = {n}, len={len(s)}'
+            msg=f'- skipping protein {UID} (name = {n}, len={len(s)})'
             if safe:
                 shephard_exceptions.print_and_raise_error(msg, e)
             else:
@@ -329,21 +333,25 @@ def write_proteins(proteome, filename, delimiter='\t'):
     delimiter : str (default = '\\t')
         Character (or characters) used to separate between fields. 
         Default is '\\t', which is recommended to maintain compliance 
-        with default `add_protein_attributes_from_file()` function
+        with default `add_proteins_from_file()` function
 
 
     Returns
     --------
     None
-        No return type, but generates a new file with the complete set 
-        of protein attributes from this proteome written to disk.        
+        No return type, but generates a new file with every protein in 
+        this proteome (and its attributes) written to disk.        
 
     """
 
-    with open(filename, 'w') as fh:
+    interface_tools.check_proteome(proteome, 'write_proteins (si_proteins)')
+    interface_tools.validate_delimiter(delimiter, 'write_proteins (si_proteins)')
+    interface_tools.check_output_file(filename, 'write_proteins (si_proteins)')
+
+    with open(filename, 'w', encoding='utf-8') as fh:
         for protein in proteome:
 
-            uid = protein.unique_ID
+            uid = interface_tools.clean_string(protein.unique_ID, delimiter=delimiter)
             n = interface_tools.clean_string(protein.name, delimiter=delimiter)
             s = protein.sequence            
 
@@ -355,9 +363,11 @@ def write_proteins(proteome, filename, delimiter='\t'):
 
                 for k in protein.attributes:
 
-                    # note we clean the key as well as the value - a key containing a
-                    # delimiter or a colon produces a file that cannot be read back in
-                    atrbt = interface_tools.full_clean_string(protein.attribute(k), delimiter)
+                    # note the value is only cleaned of the delimiter (and newlines) -
+                    # it may contain colons, since the reader splits each key:value 
+                    # pair on the FIRST colon. The key, however, cannot contain a 
+                    # colon (or the delimiter), so it is cleaned of both
+                    atrbt = interface_tools.clean_string(protein.attribute(k), delimiter)
                     key   = interface_tools.full_clean_string(k, delimiter)
 
                     line = line + delimiter +  f"{key}:{atrbt}"

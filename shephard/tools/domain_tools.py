@@ -130,13 +130,13 @@ def domain_overlap_by_position(boundary_start1, boundary_end1, boundary_start2, 
     boundary_start1 : int
         Position of domain 1 start
 
-    boundary_end : int
+    boundary_end1 : int
         Position of domain 1 end
 
     boundary_start2 : int
         Position of domain 2 start
 
-    boundary_end : int
+    boundary_end2 : int
         Position of domain 2 end
 
     Returns
@@ -356,17 +356,23 @@ def build_domains_from_track_values(proteome,
         principle be anything.
 
     gap_closure : int (default = 3)
-        Defines spacing between 1s or 0s that will be filled in to generate
-        contigous stretches of 0s or 1s. This helps avoid a scenario where
-        breaks in contigous stretches impede the definition of a domain 
-        above a certain size, as defined by minimum_region_size. In general
-        a value of 3 works reasonably well in most scenarios.
+        Defines the largest gap (a stretch of 0s) that will be filled in 
+        (set to 1s) to generate contigous stretches of 1s. Specifically, for
+        each gap size g from 1 to gap_closure, a gap of g 0s that is flanked
+        on both sides by at least g 1s is filled. This helps avoid a 
+        scenario where breaks in contigous stretches impede the definition 
+        of a domain above a certain size, as defined by 
+        minimum_region_size. In general a value of 3 works reasonably well 
+        in most scenarios. Must be a non-negative integer (0 means no gaps 
+        are closed).
 
     minimum_region_size : int (default = 20)
-        Defines the smallest size for a domain allowed. This can be varied
+        Defines the smallest size for a domain allowed (i.e. regions with 
+        at least minimum_region_size residues are kept). This can be varied
         depending on the question or data, and it may make sense to have 
         corresponding changes in gap_closure if this value becomes 
-        substantially larger than a gap_closure of 3.
+        substantially larger than a gap_closure of 3. Must be a 
+        non-negative integer.
 
     extend_ends : int (default = None)
         This is a somewhat niche feature which, if set to a number, means 
@@ -389,9 +395,25 @@ def build_domains_from_track_values(proteome,
         Returns a dictionary of key-value pairs, where each key is a unique
         ID and each value is a list of 1 or more domain dictionaries. This
         return dictionary can be directly added to a Proteome using the 
-        Proteome.add_domains_from_dictonary() function.
+        si_domains.add_domains_from_dictionary() function.
+
+    Raises
+    -------------
+    DomainException
+        If the parameters are invalid, if the named track is a symbols 
+        track, or if the binerize function does not return a list/array of
+        0s and 1s the same length as the protein.
 
     """
+
+    # validate the numerical parameters up front
+    for (pname, pval) in [('gap_closure', gap_closure), ('minimum_region_size', minimum_region_size)]:
+        if isinstance(pval, bool) or not isinstance(pval, (int, np.integer)) or pval < 0:
+            raise exceptions.DomainException(f'{pname} must be a non-negative integer, but got [{pval!r}]')
+
+    if extend_ends is not None:
+        if isinstance(extend_ends, bool) or not isinstance(extend_ends, (int, np.integer)) or extend_ends < 0:
+            raise exceptions.DomainException(f'extend_ends must be None or a non-negative integer, but got [{extend_ends!r}]')
     
     new_domains = {}
 
@@ -414,15 +436,29 @@ def build_domains_from_track_values(proteome,
         if t is None:
             continue
 
+        # this only makes sense for a values track
+        if t.track_type != 'values':
+            raise exceptions.DomainException(f'Track [{track_name}] in protein [{protein.unique_ID}] is a symbols track, but build_domains_from_track_values() requires a values track')
+
         # extract out the values
         t = t.values
         
         # and apply the binerize function to the values
         B = binerize_function(t)
 
-        # add to help debugging
+        # add to help debugging, and convert B to a list of ints so the code 
+        # below behaves the same whether a list or numpy array (of ints, 
+        # floats or bools) was returned
+        try:
+            B = [int(x) for x in B]
+        except (TypeError, ValueError):
+            raise exceptions.DomainException(f'Binerize function must return a list or array of 0s and 1s, but returned an object of type [{type(B).__name__}] for protein [{protein.unique_ID}]')
+
         if len(B) != len(protein):
             raise exceptions.DomainException('Binerize function failed to return an array or list that matches the protein sequence length')
+
+        if any(x not in (0, 1) for x in B):
+            raise exceptions.DomainException(f'Binerize function must return only 0s and 1s, but returned other values for protein [{protein.unique_ID}]')
             
 
         ## Part 1 - remove gapes
@@ -462,41 +498,33 @@ def build_domains_from_track_values(proteome,
                     
                     i = i + 1
 
-                if i + 3*g >= len(B):
+                # note '>' rather than '>=' - the final window (which ends
+                # exactly at the C-terminus) must still be examined, otherwise
+                # a gap next to the C-terminus is never closed while the 
+                # equivalent gap at the N-terminus is
+                if i + 3*g > len(B):
                     finished = True
 
 
-        ## Part 2 - remove domains that are too small - we adde the '-' caps so we can use
-        # replace and distinguish c/n terminal values
-        B_string = '-'
-        for i in B:
-            if i == 1:
-                B_string = B_string + "1"
+        ## Part 2 - remove regions that are too small (i.e. shorter than 
+        # minimum_region_size). Note we do this with a simple run-length pass;
+        # this previously used str.replace(), which skips overlapping matches
+        # (so with gap_closure=0 only every other short region was removed), 
+        # and also removed regions of exactly minimum_region_size residues, 
+        # despite this being documented as the smallest size allowed
+        idx = 0
+        n_res = len(B)
+        while idx < n_res:
+            if B[idx] == 1:
+                run_start = idx
+                while idx < n_res and B[idx] == 1:
+                    idx = idx + 1
+
+                if idx - run_start < minimum_region_size:
+                    for j in range(run_start, idx):
+                        B[j] = 0
             else:
-                B_string = B_string + "0"
-
-        B_string=B_string+'-'
-        
-        # for sizes of contigous stretches that are up minimum_region_size + 1
-        # replace with empty ('0') strings
-        for i in range(1, minimum_region_size + 1):      
-
-            # 011110 -> 000000
-            B_string = B_string.replace('0' + i*'1' + '0', '0' + i*'0' + '0')
-
-            # -11110 -> -00000
-            B_string = B_string.replace('-'+i*'1' + '0', '-'+i*'0' + '0')
-
-            # 01111- -> 00000-
-            B_string = B_string.replace('0' + i*'1'+'-' , '0'+ i*'0'+'-' )
-
-            # -1111- -> -0000-
-            B_string = B_string.replace('-' + i*'1'+'-' , '-'+ i*'0'+'-' )
-
-
-        # 1 to -1 to cut off the artifical caps we added
-        for i in range(1, len(B_string)-1):
-            B[i-1] = int(B_string[i])
+                idx = idx + 1
 
         ## Part 3 - extend ends if required
         if extend_ends:

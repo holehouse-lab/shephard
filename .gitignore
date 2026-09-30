@@ -115,3 +115,7 @@ ENV/
 
 # mypy
 .mypy_cache/
+
+# data downloaded, and files written, when the example notebooks are run
+shephard-data/
+third_party_tools/domainmapper/shprd_domains_test_data.tsv

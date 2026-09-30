@@ -91,7 +91,10 @@ class FakeAPI:
     def __init__(self, records):
         self.records = {r['primaryAccession']: r for r in records}
 
-        # index secondary accessions too, mirroring what UniProt does
+        # index secondary accessions too. Note that (as of 2026) the live
+        # /accessions endpoint does NOT resolve secondary accessions - it
+        # returns no record - so this exercises SHEPHARD's secondary-accession
+        # indexing, which only matters if UniProt ever returns such records
         for r in records:
             for secondary in r.get('secondaryAccessions', []):
                 self.records.setdefault(secondary, r)

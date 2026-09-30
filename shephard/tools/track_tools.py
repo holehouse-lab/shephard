@@ -82,9 +82,9 @@ def build_track_from_domains(proteome, domain_type=None):
         The Proteome which is going to be scanned for each track. Note that
         the underlying Proteome is not altered by this function.
 
-    domain_type : str
-        The domain type to be used. If none provided then all domains are
-        used. Default = None.
+    domain_type : str or list of str
+        The domain type (or list of domain types) to be used. If none 
+        provided then all domains are used. Default = None.
 
 
     Returns
@@ -92,10 +92,20 @@ def build_track_from_domains(proteome, domain_type=None):
     dict
         Returns a dictionary where keys are unique IDs for every protein in 
         the passed proteome and the values is a list of str where positions are
-        1 (if in a domain) or 0 (if not in a domain).
+        1 (if in a domain) or 0 (if not in a domain). Note that this is NOT
+        the format expected by si_tracks.add_tracks_from_dictionary(); to 
+        add these as Tracks use Protein.add_track(), e.g.::
+
+            for uid, symbols in build_track_from_domains(P, 'IDR').items():
+                P.protein(uid).add_track('IDR_track', symbols=symbols)
 
 
     """
+
+    # allow either a single domain type or a list of domain types (previously a
+    # list silently matched nothing, giving all-zero tracks)
+    if domain_type is not None:
+        domain_type = general_utilities.string_to_list_of_strings(domain_type)
     
     tracks = {}
 
@@ -114,7 +124,7 @@ def build_track_from_domains(proteome, domain_type=None):
                 # assign the domain positions to 1
                 raw[d.start-1:d.end] = 1
 
-            elif domain_type == d.domain_type:
+            elif d.domain_type in domain_type:
                 raw[d.start-1:d.end] = 1
 
         # finally convert to a list of strings to create a symbols track

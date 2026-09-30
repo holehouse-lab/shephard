@@ -9,11 +9,12 @@ Holehouse Lab - Washington University in St. Louis
 """
 
 
-from shephard.exceptions import InterfaceException, ProteinException, TrackException
+from shephard.exceptions import InterfaceException, ProteinException, TrackException, ProteomeException
 import shephard.exceptions as shephard_exceptions
 from . import interface_tools 
 from shephard import general_utilities
 import os
+import re
 
 MAX_BAD_COUNT  = 10
 
@@ -63,7 +64,7 @@ class _TracksInterface:
             than this many bad lines are found an InterfaceException is
             raised even when skip_bad is True.
 
-        preauthorized_ids : list of str (default = None)
+        preauthorized_uids : list of str (default = None)
             List of unique_IDs that are allowed to be added to the track
             dictionary. If None then all tracks are allowed. Avoids parsing
             lines that are not needed into the interface objects
@@ -78,9 +79,16 @@ class _TracksInterface:
             raise InterfaceException(f"Error: mode='{mode}' passed, yet this does not match 'symbols' or 'values'")
 
         bad_count = 0
-        
-        with open(filename,'r') as fh:
-            content = fh.readlines()
+
+        # number of lines skipped because their unique_ID was not preauthorized
+        # (used to warn when a file matches nothing in the Proteome)
+        self.n_unmatched = 0
+
+        # note tracks files carry no attributes, so here the colon is a
+        # perfectly valid delimiter
+        interface_tools.validate_delimiter(delimiter, 'reading a tracks file', reserve_colon=False)
+
+        content = interface_tools.read_lines(filename, 'reading a tracks file')
 
         # convert the preauthorized uids to a set for faster lookup
         if preauthorized_uids is not None:
@@ -98,8 +106,9 @@ class _TracksInterface:
             if interface_tools.is_comment_line(line):
                 continue
 
-            # extract chop off lagging whitespace and divide up using the delimiter
-            sline = line.strip().split(delimiter)                        
+            # chop off lagging whitespace (and any trailing empty fields) and
+            # divide up using the delimiter
+            sline = interface_tools.split_line(line, delimiter)
             track_data = []
             
             # for this list 
@@ -111,9 +120,19 @@ class _TracksInterface:
                 # check if UID associated with this line is found in the
                 # preauthorized list. If  not then skip this line
                 if preauthorized_uids is not None and unique_ID not in preauthorized_uids:
+                    self.n_unmatched = self.n_unmatched + 1
                     continue
+
+                if len(unique_ID) == 0:
+                    raise InterfaceException('unique_ID (column 1) is empty')
                 
                 track_name = sline[1].strip()
+
+                if len(track_name) == 0:
+                    raise InterfaceException('track_name (column 2) is empty')
+
+                if len(sline) < 3:
+                    raise InterfaceException('line contains no track values/symbols')
                 
                 # parse track values or symbols
                 if mode == 'values':
@@ -183,7 +202,7 @@ def __write_all_tracks_single_file(proteome,
     delimiter : str (default = '\\t')
         Character (or characters) used to separate between fields. 
         Default is '\t' which is recommended to maintain compliance 
-        with default `add_tracks_from_files()` function.
+        with default `add_tracks_from_file()` function.
 
     
     Returns
@@ -203,9 +222,15 @@ def __write_all_tracks_single_file(proteome,
         if tn2tt[name] == track_type:
             valid_names.append(name)
 
+    interface_tools.check_output_file(outfile, 'writing a single tracks file (si_tracks)')
+
+    # validate once up front, so we fail before creating the output file
+    __validate_value_fmt(value_fmt)
+    interface_tools.validate_delimiter(delimiter, 'writing a single tracks file (si_tracks)', reserve_colon=False)
+
     # note we use a context manager here so the handle is closed even if writing
     # one of the tracks raises
-    with open(outfile,'w') as fh:
+    with open(outfile, 'w', encoding='utf-8') as fh:
 
         # cyle through each track name we designated as valid
         for t_name in valid_names:
@@ -250,9 +275,9 @@ def add_tracks_from_file(proteome, filename, mode, delimiter='\t', return_dictio
         Proteome object 
 
     filename : str
-        Name of the shephard Domains file to read
+        Name of the shephard Tracks file to read
 
-    mode : str (default = 'values')
+    mode : str
         A selector that defines the type of track file to be read. 
         Must be either 'symbols' or 'values'.
 
@@ -263,6 +288,8 @@ def add_tracks_from_file(proteome, filename, mode, delimiter='\t', return_dictio
         If set to true, this function will return the tracks dictionary 
         and will NOT add that dictionary to the Proteome - i.e. the function 
         basically becomes a parser for SHEPHARD-compliant tracks files. 
+        Note that only lines whose unique_ID matches a protein in the 
+        passed Proteome are included in the dictionary.
         
     safe : bool (default = True)
         If set to True then any exceptions raised during the Track-adding 
@@ -288,7 +315,8 @@ def add_tracks_from_file(proteome, filename, mode, delimiter='\t', return_dictio
 
     verbose : bool (default = True)
         Flag that defines how 'loud' output is. Will warn about errors on 
-        adding tracks.
+        adding tracks, and if none of the lines in the file match a
+        protein in the Proteome.
 
     Returns
     -----------
@@ -313,6 +341,8 @@ def add_tracks_from_file(proteome, filename, mode, delimiter='\t', return_dictio
                                         mode=mode,
                                         skip_bad=skip_bad,
                                         preauthorized_uids=proteome.proteins)
+
+    interface_tools.warn_if_nothing_matched(tracks_interface.n_unmatched, len(tracks_interface.data), filename, verbose)
                                         
 
     if return_dictionary:
@@ -352,8 +382,8 @@ def add_tracks_from_dictionary(proteome, tracks_dictionary, mode, safe=True, ver
         * **track_name**  : name of the track (str)
         * **track_data**  : parsed list of floats (if expecting values) or strings (if expecting symbols) that should equal the length of the associated protein.
                             
-    mode : str (default = 'values')
-        A selector that defines the type of track file to be read. 
+    mode : str
+        A selector that defines the type of Tracks in the dictionary.
         Must be either 'symbols' or 'values'.
 
     safe : bool (default = True)
@@ -385,6 +415,10 @@ def add_tracks_from_dictionary(proteome, tracks_dictionary, mode, safe=True, ver
 
     # check mode is valid
     general_utilities.valid_keyword('mode', mode, ['symbols','values'])
+
+    # check the dictionary is correctly structured before we add anything,
+    # so malformed input fails cleanly rather than part-way through
+    interface_tools.check_annotation_dictionary(tracks_dictionary, ['track_name', 'track_data'], 'add_tracks_from_dictionary (si_tracks)')
     
     # iterate the (typically smaller) dictionary rather than every protein
     # in the proteome; protein() is an O(1) dict lookup
@@ -409,8 +443,9 @@ def add_tracks_from_dictionary(proteome, tracks_dictionary, mode, safe=True, ver
                     protein.add_track(track_name, symbols=track_data, safe=safe)
 
             # if an ProteinException was raised when trying to add a track some
-            # anticipated error occurred
-            except (ProteinException, TrackException) as e:
+            # anticipated error occurred. Note a ProteomeException is raised if
+            # the track name is already used for a different track type
+            except (ProteinException, TrackException, ProteomeException) as e:
 
                 msg=f'- skipping track at {track_name} on {protein}'
                 if safe:
@@ -436,13 +471,16 @@ def write_all_tracks_separate_files(proteome,
     files. This may be preferable in some situations, but in others maybe only
     a subset of tracks are requested, for which write_tracks() would be good, 
     or alternatively you want all tracks in a single file, in which case
-    write_all_tracks_single_files() would be the way to go.
+    write_all_values_tracks_single_file() or write_all_symbols_tracks_single_file() would be the way to go.
 
     The the output filenames are defined as:
         
     > `shephard_track_<trackname>.tsv`
     
-    and are written to the outdirectory.
+    and are written to the outdirectory, which must already exist. Any
+    characters in a track name that cannot safely be used in a filename
+    (e.g. '/') are replaced with an underscore in the filename (the track
+    name written inside the file is unchanged).
 
     Because track files MUST be written as one per track_name, this 
     function is equivalent to cycling through each unique track name 
@@ -464,7 +502,7 @@ def write_all_tracks_separate_files(proteome,
     delimiter : str (default = '\\t')
         Character (or characters) used to separate between fields. 
         Default is '\t' Which is recommended to maintain compliance with 
-        default `add_tracks_from_files()` function.
+        default `add_tracks_from_file()` function.
     
     Returns
     --------
@@ -474,8 +512,17 @@ def write_all_tracks_separate_files(proteome,
 
     """
 
+    interface_tools.check_proteome(proteome, 'write_all_tracks_separate_files (si_tracks)')
+
+    if not isinstance(outdirectory, (str, os.PathLike)) or not os.path.isdir(outdirectory):
+        raise InterfaceException(f'write_all_tracks_separate_files (si_tracks): outdirectory [{outdirectory}] is not an existing directory')
+
     for t_name in proteome.unique_track_names:
-        outname = os.path.join(outdirectory, f"shephard_track_{t_name}.tsv")            
+
+        # a track name like 'disorder/metapredict' would otherwise be
+        # interpreted as a (probably non-existent) sub-directory
+        safe_name = re.sub(r'[^A-Za-z0-9._\-]', '_', t_name)
+        outname = os.path.join(outdirectory, f"shephard_track_{safe_name}.tsv")
         write_tracks(proteome, outname, t_name, value_fmt, delimiter)
 
 
@@ -507,7 +554,7 @@ def write_all_values_tracks_single_file(proteome,
     delimiter : str (default = '\\t')
         Character (or characters) used to separate between fields. Default 
         is '\t' Which is recommended to maintain compliance with default 
-        `add_tracks_from_files()` function.
+        `add_tracks_from_file()` function.
     
     Returns
     --------
@@ -548,7 +595,7 @@ def write_all_symbols_tracks_single_file(proteome,
     delimiter : str (default = '\\t')
         Character (or characters) used to separate between fields. Default
         is '\t' Which is recommended to maintain compliance with default 
-        `add_tracks_from_files()` function.
+        `add_tracks_from_file()` function.
     
     Returns
     --------
@@ -573,7 +620,10 @@ def write_tracks(proteome, filename, track_name, value_fmt = "%.3f", delimiter='
     - by default - written out, here ONLY a single type of track, defined
     by track_name, can be written.
 
-    To write ALL the tracks from a file, see si_tracks.write_all_tracks().
+    To write ALL the tracks from a Proteome, see 
+    write_all_values_tracks_single_file(), 
+    write_all_symbols_tracks_single_file() or 
+    write_all_tracks_separate_files().
     
     Parameters
     -----------
@@ -595,7 +645,7 @@ def write_tracks(proteome, filename, track_name, value_fmt = "%.3f", delimiter='
     delimiter : str (default = '\\t')
         Character (or characters) used to separate between fields. Default 
         is '\t' which is recommended to maintain compliance with default 
-        `add_tracks_from_files()` function.
+        `add_tracks_from_file()` function.
 
     file_handle : filehandle (_io.TextIOWrapper) or None
         If passed, output is written to this handle rather than to a new 
@@ -610,16 +660,9 @@ def write_tracks(proteome, filename, track_name, value_fmt = "%.3f", delimiter='
 
     """
 
-    # test the passed value_fmt string works. This is not fullproof but at least validates that
-    # the string can parse a float (which is a necessary requirement for tracks values to be read
-    # back in again by shephard
-    try:
-        a = value_fmt %( 1.5 )
-
-        if float(a) != 1.5:
-            raise InterfaceException(f'Invalid value_fmt passed [{value_fmt!s}]')
-    except TypeError:
-        raise InterfaceException(f'Invalid value_fmt passed [{value_fmt!s}]')
+    interface_tools.check_proteome(proteome, 'write_tracks (si_tracks)')
+    interface_tools.validate_delimiter(delimiter, 'write_tracks (si_tracks)', reserve_colon=False)
+    __validate_value_fmt(value_fmt)
 
     if file_handle is None and filename is None:
         raise InterfaceException('write_tracks() requires either a filename or a file_handle to be passed')
@@ -630,8 +673,41 @@ def write_tracks(proteome, filename, track_name, value_fmt = "%.3f", delimiter='
     if file_handle is not None:
         __write_tracks_to_handle(proteome, file_handle, track_name, delimiter, value_fmt)
     else:
-        with open(filename, 'w') as fh:
+        interface_tools.check_output_file(filename, 'write_tracks (si_tracks)')
+        with open(filename, 'w', encoding='utf-8') as fh:
             __write_tracks_to_handle(proteome, fh, track_name, delimiter, value_fmt)
+
+
+## ------------------------------------------------------------------------
+##
+def __validate_value_fmt(value_fmt):
+    """
+    Internal function that checks a value_fmt string can be used to write
+    Track values. This is not foolproof, but at least validates that the 
+    string formats a float into something that parses back to the same
+    float, which is a necessary requirement for Track values to be read 
+    back in again by SHEPHARD.
+
+    Parameters
+    ----------------------
+    value_fmt : str
+        Format string (e.g. "%.3f") to be checked.
+
+    Returns
+    --------------
+    None
+        No return value, but raises an InterfaceException if value_fmt is
+        not usable.
+
+    """
+    try:
+        a = value_fmt % (1.5)
+        ok = float(a) == 1.5
+    except (TypeError, ValueError):
+        ok = False
+
+    if not ok:
+        raise InterfaceException(f'Invalid value_fmt passed [{value_fmt!s}]; this must be a %-style format string for a single float (e.g. "%.3f")')
 
 
 ## ------------------------------------------------------------------------
@@ -701,7 +777,10 @@ def __build_track_line(t, delimiter, value_fmt):
 
     """
 
-    unique_ID = t.protein.unique_ID
+    # note the free-text fields are cleaned of the delimiter so the file can
+    # always be read back in
+    unique_ID = interface_tools.clean_string(t.protein.unique_ID, delimiter)
+    track_name = interface_tools.clean_string(t.name, delimiter)
 
     # build the line, taking care NOT to leave a trailing delimiter - if we do, a
     # non-whitespace delimiter leaves an empty final field when the file is read
@@ -712,7 +791,7 @@ def __build_track_line(t, delimiter, value_fmt):
     else:
         track_elements = [f"{v}" for v in t.symbols]
 
-    out_string = delimiter.join([unique_ID, t.name] + track_elements)
+    out_string = delimiter.join([unique_ID, track_name] + track_elements)
 
     return out_string + "\n"
                     
@@ -759,6 +838,9 @@ def write_tracks_from_list(track_list, filename, value_fmt = "%.3f", delimiter='
 
     """
 
+    interface_tools.validate_delimiter(delimiter, 'write_tracks_from_list (si_tracks)', reserve_colon=False)
+    interface_tools.check_output_file(filename, 'write_tracks_from_list (si_tracks)')
+
     # first check if items in the list are track objects
     for t in track_list:
         interface_tools.check_track(t, 'write_tracks_from_list')
@@ -772,7 +854,7 @@ def write_tracks_from_list(track_list, filename, value_fmt = "%.3f", delimiter='
     # nothing to do if we were passed an empty list, but we still create the (empty)
     # file so behaviour matches write_domains_from_list() and write_sites_from_list()
     if len(track_list) == 0:
-        with open(filename, 'w'):
+        with open(filename, 'w', encoding='utf-8'):
             pass
         return
 
@@ -799,19 +881,9 @@ def write_tracks_from_list(track_list, filename, value_fmt = "%.3f", delimiter='
     ## END OF SANITY CHECKING FOR CONSISTENT TRACK TYPES
 
 
-    # test the passed value_fmt string works. This is not fullproof but at least validates that
-    # the string can parse a float (which is a necessary requirement for tracks values to be read
-    # back in again by shephard
-    try:
-        a = value_fmt %( 1.5 )
-
-        if float(a) != 1.5:
-            raise InterfaceException(f'Invalid value_fmt passed [{value_fmt}]')
-    except TypeError:
-        raise InterfaceException(f'Invalid value_fmt passed [{value_fmt}]')
-
+    __validate_value_fmt(value_fmt)
             
-    with open(filename, 'w') as fh:
+    with open(filename, 'w', encoding='utf-8') as fh:
 
         # for each track in the list
         for t in track_list:

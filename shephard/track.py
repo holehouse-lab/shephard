@@ -46,10 +46,10 @@ class Track:
             Must be same length as the number of residues in the protein.
         
 
-        symbols : iterable of strings (default = None)
-            This iterable is directly assigned to the track.symbols         
-            variable. Must be same length as the number of residues in 
-            the protein.      
+        symbols : string, or list/tuple/np.ndarray of strings (default = None)
+            Symbols assigned to the track (a string is split into one 
+            symbol per character). Must be same length as the number of 
+            residues in the protein.      
                 
         attribute_dictionary : dict (default = None)
             The attribute_dictionary provides a key-value pairing for 
@@ -65,40 +65,54 @@ class Track:
 
             # cannot have symbols and values!
             if symbols is not None:
-                raise TrackException(f'Added tracks must be include either symbols or values but not both [Track={name}, Protein={protein}')
+                raise TrackException(f'Added tracks must be include either symbols or values but not both [Track={name}, Protein={protein}]')
+
+            # a string is iterable, but is never a valid set of values
+            if isinstance(values, str):
+                raise TrackException(f'Track values must be a list (or array) of numbers, not a string - did you mean to pass symbols? [Track={name}, Protein={protein}]')
+
+            # convert values to a list (so generators, tuples and numpy
+            # arrays all work) - a scalar raises here rather than a raw 
+            # TypeError from len()
+            try:
+                values = list(values)
+            except TypeError:
+                raise TrackException(f'Track values must be a list (or array) of numbers, but got an object of type [{type(values).__name__}] [Track={name}, Protein={protein}]')
                 
             # check the values provided is the same length as the number of residues - if not raise an exception
             if len(protein.sequence) != len(values):
-                raise TrackException(f'Track length of {len(values)} does not match protein length of {len(protein.sequence)} (values track)\b Track = {name}\nProtein={protein!s}')
+                raise TrackException(f'Track length of {len(values)} does not match protein length of {len(protein.sequence)} (values track)\nTrack = {name}\nProtein={protein!s}')
 
-            # convert values to list of floats
+            # convert values to list of floats. Note we catch TypeError as 
+            # well as ValueError, since e.g. float(None) raises the former
             try:                
                 values = [float(i) for i in values]
                 
                 # add leading zero for index purposes
                 values = [0.0] + values
-            except ValueError:
-                raise TrackException(f'Unable to convert values passed into float64 numpy array [Track={name}, Protein={protein}')
+            except (ValueError, TypeError):
+                raise TrackException(f'Unable to convert the values passed into a list of floats [Track={name}, Protein={protein}]')
             track_type = 'values'
 
 
         # if the symbols were provided
         elif symbols is not None:
 
+            # if we passed a string convert to a list
+            if isinstance(symbols, str):
+                symbols = list(symbols)
+
+            # tuples and numpy arrays (and any other non-string sequence) 
+            # are converted to a list; a scalar is an error
+            elif not isinstance(symbols, list):
+                try:
+                    symbols = list(symbols)
+                except TypeError:
+                    raise TrackException(f'Unable to convert passed symbols track to a list of symbols. Symbols track should be either a list of symbols or a string. [Track={name}, Protein={protein}]')
+
             # check lengths match up
             if len(protein.sequence) != len(symbols):
                 raise TrackException(f'Track length (symbols) does not match protein length\nTrack: {name}, length={len(symbols)}\nProtein: {protein}')
-
-            # if we passed a list (which we now know is the right length) we're good!
-            if isinstance(symbols, list):
-                pass
-
-            # if we passed a string convert to a list
-            elif isinstance(symbols, str):
-                symbols = list(symbols)
-            
-            else:
-                raise TrackException(f'Unable to convert passed symbols track to a list of symbols. Symbols track should be either a list of symbols or a string. [Track={name}, Protein={protein}')
 
             # add leading ('-') for index purposes
             symbols = ['-'] + symbols 
@@ -110,9 +124,11 @@ class Track:
             raise TrackException(f'Empty track provided [Track={name}, Protein={protein!s}')
 
             
-        # set attribute dictionary IF a dictionary was passed
+        # set attribute dictionary IF a dictionary was passed. Note we take a
+        # (shallow) copy so annotations built from the same dictionary do not
+        # end up sharing (and mutating) it
         if isinstance(attribute_dictionary, dict):
-            self._attributes = attribute_dictionary
+            self._attributes = dict(attribute_dictionary)
 
         # set dictionary to an empty dictionary if none was passed
         elif attribute_dictionary is None:
@@ -205,9 +221,10 @@ class Track:
 
         Returns
         --------
-        list
-            Returns a list of values that maps to the residues in the intervening region
-            defined by start and end)
+        list or float
+            Returns a list of values that maps to the residues in the 
+            intervening region defined by start and end (inclusive), or a 
+            single value if only start was passed.
 
         """
 
@@ -216,13 +233,7 @@ class Track:
         if self._values is None:
             raise TrackException(f'Requesting values from a symbols track [{self!s}] - try symbols_region()')
 
-        # this list comprehension checks start and end are valid options
-        if end is not None:
-            [self._protein._check_position_is_valid(i, helper_string=f'Invalid position [{start}] passed to track {str(self)}') for i in [start,end]]
-            return self._values[start:end+1]
-        else:
-            self._protein._check_position_is_valid(start, helper_string = f'Invalid position [{start}] passed to track {str(self)}')
-            return self._values[start:start+1][0]
+        return self.__region(self._values, start, end)
             
         
         
@@ -245,9 +256,10 @@ class Track:
 
         Returns
         --------
-        list
-            Returns a list of values that maps to the residues in the
-            intervening region defined by start and end).
+        list or str
+            Returns a list of symbols that maps to the residues in the
+            intervening region defined by start and end (inclusive), or a
+            single symbol if only start was passed.
 
         """
 
@@ -255,13 +267,49 @@ class Track:
         if self._symbols is None:
             raise TrackException(f'Requesting symbols from a values track [{self!s}] - try values_region()')
 
-        # this list comprehension checks start and end are valid options
-        if end is not None:
-            [self._protein._check_position_is_valid(i, helper_string=f'Invalid position [{start}] passed to track {str(self)}') for i in [start,end]]
-            return self._symbols[start:end+1]
-        else:
-            self._protein._check_position_is_valid(start, helper_string = f'Invalid position [{start}] passed to track {str(self)}')
-            return self._symbols[start:start+1][0]
+        return self.__region(self._symbols, start, end)
+
+
+    ## ------------------------------------------------------------------------
+    ##
+    def __region(self, data, start, end):
+        """
+        Internal function that validates start/end positions and returns the
+        corresponding region of the passed (sentinel-prefixed) data list.
+
+        Parameters
+        ----------
+        data : list
+            Either self._values or self._symbols.
+
+        start : int
+            Starting position of interest.
+
+        end : int or None
+            Ending position of interest (inclusive). If None only the element
+            at start is returned.
+
+        Returns
+        --------
+        list or single element
+            The requested region (or single element).
+
+        """
+
+        # note _check_position_is_valid validates and casts each position 
+        # (so e.g. np.float64(2.0) works, while 2.5 raises), and the error
+        # message names the offending position
+        start = self._protein._check_position_is_valid(start, helper_string=f'Invalid start position [{start}] passed to track {str(self)}')
+
+        if end is None:
+            return data[start]
+
+        end = self._protein._check_position_is_valid(end, helper_string=f'Invalid end position [{end}] passed to track {str(self)}')
+
+        if start > end:
+            raise TrackException(f'Invalid region passed to track {str(self)}: start [{start}] is after end [{end}]')
+
+        return data[start:end+1]
 
 
 
@@ -286,14 +334,15 @@ class Track:
             Returns a value associated with the passed position
 
         """
-        if self.values is None:
+        # note we test self._values directly - the values property returns a
+        # copy of the whole track, which made every call O(L)
+        if self._values is None:
             if safe is True:
                 raise TrackException('Requesting value from a symbols track')
             else:
                 return None
 
-        # this list comprehension checks start and end are valid options
-        self._protein._check_position_is_valid(position, helper_string = f'Invalid position [{position}] passed to track {str(self)}')
+        position = self._protein._check_position_is_valid(position, helper_string = f'Invalid position [{position}] passed to track {str(self)}')
         return self._values[position]
 
 
@@ -310,7 +359,7 @@ class Track:
 
         safe : bool (default = True)
             Flag which if true with throw an exception if a
-            symbol is requested from a symbol track.
+            symbol is requested from a values track.
 
         Returns
         --------
@@ -318,14 +367,13 @@ class Track:
             Returns a symbol associated with the passed position
 
         """
-        if self.symbols is None:
+        if self._symbols is None:
             if safe is True:
                 raise TrackException('Requesting symbol from a values track')
             else:
                 return None
 
-        # this list comprehension checks start and end are valid options
-        self._protein._check_position_is_valid(position, helper_string = f'Invalid position [{position}] passed to track {str(self)}')
+        position = self._protein._check_position_is_valid(position, helper_string = f'Invalid position [{position}] passed to track {str(self)}')
         return self._symbols[position]
 
 
@@ -378,7 +426,7 @@ class Track:
         the value associated with a given name.
 
         NOTE: Track attributes cannot be loaded or saved to file when
-        Tracks are read/written via interfaces.si_track.
+        Tracks are read/written via interfaces.si_tracks.
 
         
         Parameters
@@ -390,8 +438,8 @@ class Track:
             
 
         safe : bool (default = True)
-            Flag which if true with throw an exception if an attribute 
-            with the same name  already exists.
+            Flag which if true will throw an exception if the requested 
+            attribute is missing. If False, None is returned instead.
                         
         Returns
         ---------
@@ -425,7 +473,7 @@ class Track:
         overwritten.
 
         NOTE: Track attributes cannot be loaded or saved to file when
-        Tracks are read/written via interfaces.si_track.
+        Tracks are read/written via interfaces.si_tracks.
 
         Parameters
         ----------------

@@ -1,21 +1,15 @@
-# Sample Package Data
+# SHEPHARD package data
 
-This directory contains sample additional data you may want to include with your package.
-This is a place where non-code related additional information (such as data files, molecular structures,  etc.) can 
-go that you want to ship alongside your code.
+This directory holds data files that ship with SHEPHARD, and which can be located from an installed copy of SHEPHARD using `shephard.get_data()`, e.g.
 
-Please note that it is not recommended to place large files in your git directory. If your project requires files larger
-than a few megabytes in size it is recommended to host these files elsewhere. This is especially true for binary files
-as the `git` structure is unable to correctly take updates to these files and will store a complete copy of every version
-in your `git` history which can quickly add up. As a note most `git` hosting services like GitHub have a 1 GB per repository
-cap.
-
-## Including package data
-
-Modify your package's `setup.py` file and the `setup()` command. Include the 
-[`package_data`](http://setuptools.readthedocs.io/en/latest/setuptools.html#basic-use) keyword and point it at the 
-correct files.
+```python
+import shephard
+fasta_file = shephard.get_data('test_data/testset_1.fasta')
+```
 
 ## Manifest
 
-* `look_and_say.dat`: first entries of the "Look and Say" integer series, sequence [A005150](https://oeis.org/A005150)
+* `test_data/` - the test set used by the SHEPHARD test suite and in the documentation examples. `testset_1.fasta` is a small set of human proteins (downloaded from UniProt), and the `TS1_*.tsv` files are SHEPHARD-compliant Domains, Sites, Tracks, Protein attribute and Proteins files that annotate them. The `ts1_bonus_sites_bad*.tsv` files are deliberately malformed, and are used to test error handling.
+* `look_and_say.dat` - first entries of the "Look and Say" integer series (sequence [A005150](https://oeis.org/A005150)). This is a leftover from the template the SHEPHARD repository was created from, and is not used by SHEPHARD.
+
+Note that everything in this directory is included in every SHEPHARD installation, so please do not add large files here.

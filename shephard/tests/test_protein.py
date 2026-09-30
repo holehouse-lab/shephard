@@ -239,7 +239,10 @@ def test_add_site(TS1_domains2_sites_tracks):
     print(x)
     p.remove_site(x[0])
     assert(len(p.sites)) == 32
-    p.remove_site(x[0])
+
+    # note site() returns a copy of the list of Sites, so removing x[0] does
+    # not shift x (previously it returned the internal list, which did)
+    p.remove_site(x[1])
     assert(len(p.sites)) == 31
 
     with pytest.raises(ProteinException):

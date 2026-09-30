@@ -1,4 +1,4 @@
-def cast_attributes(obj, include=[], exclude=[], cast_type=float, skip_failed=False):
+def cast_attributes(obj, include=None, exclude=None, cast_type=float, skip_failed=False):
     """
     Function which takes a SHEPHARD object with attributes and then casts 
     key associated with the attributes to the type defined by cast_type.
@@ -17,13 +17,13 @@ def cast_attributes(obj, include=[], exclude=[], cast_type=float, skip_failed=Fa
     obj : SHEPHARD object
         Object with attributes to cast. Must have an .attributes variable
 
-    include : list
-        List of attribute keys to explicitly include in the casting. Keys
-        should be strings.
+    include : str or list (default = None)
+        Attribute key (or list of keys) to explicitly include in the 
+        casting. Keys should be strings.
 
-    exclude : list
-        List of attribute keys to explicitly exclude in the casting. Keys
-        should be strings.
+    exclude : str or list (default = None)
+        Attribute key (or list of keys) to explicitly exclude in the 
+        casting. Keys should be strings.
 
     cast_type : type
         Type to cast the attribute values to. Default is float.
@@ -46,6 +46,19 @@ def cast_attributes(obj, include=[], exclude=[], cast_type=float, skip_failed=Fa
         have attributes, or if the cast_type is not a valid type.
 
     """
+
+    # allow a single key to be passed as a string (previously a string was 
+    # iterated character-by-character, so nothing was cast) and replace the
+    # None defaults with empty lists
+    if include is None:
+        include = []
+    elif isinstance(include, str):
+        include = [include]
+
+    if exclude is None:
+        exclude = []
+    elif isinstance(exclude, str):
+        exclude = [exclude]
 
     # validate only one of include or exclude is defined
     if len(include) > 0 and len(exclude) > 0:

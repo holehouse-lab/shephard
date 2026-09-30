@@ -80,17 +80,18 @@ class _DomainsInterface:
 
         bad_count = 0
 
-        if delimiter == ':':
-            raise InterfaceException('When parsing domain file cannot use ":" as a delimiter because this is used to delimit key/value pairs (if provided)')
+        # number of lines skipped because their unique_ID was not preauthorized
+        # (used to warn when a file matches nothing in the Proteome)
+        self.n_unmatched = 0
 
-        with open(filename,'r') as fh:
-            content = fh.readlines()
+        interface_tools.validate_delimiter(delimiter, 'reading a domains file')
 
+        content = interface_tools.read_lines(filename, 'reading a domains file')
 
-        # convert the preauthorized uids to a set for faster lookup.         
+        # convert the preauthorized uids to a set for faster lookup.
         if preauthorized_uids is not None:
             preauthorized_uids = set(preauthorized_uids)
-            
+
         ID2domain = {}
 
         linecount = 0
@@ -102,19 +103,26 @@ class _DomainsInterface:
             if interface_tools.is_comment_line(line):
                 continue
 
-            sline = line.strip().split(delimiter)
-            
+            sline = interface_tools.split_line(line, delimiter)
+
             try:
                 unique_ID = sline[0].strip()
 
                 # check if UID associated with this line is found in the
-                # preauthorized list. If not, skip this line 
+                # preauthorized list. If not, skip this line
                 if preauthorized_uids is not None and unique_ID not in preauthorized_uids:
+                    self.n_unmatched = self.n_unmatched + 1
                     continue
-                
+
+                if len(unique_ID) == 0:
+                    raise InterfaceException('unique_ID (column 1) is empty')
+
                 start = int(sline[1].strip())
                 end = int(sline[2].strip())
                 domain_type = sline[3].strip()
+
+                if len(domain_type) == 0:
+                    raise InterfaceException('domain_type (column 4) is empty')
 
                 # if some key/value pairs were included then parse these out one at a
                 # time. Note this sits INSIDE the try/except so a malformed attribute
@@ -198,23 +206,24 @@ def add_domains_from_file(proteome, filename, delimiter='\t', autoname=False, re
         autoname = False. 
 
     return_dictionary : bool, default=False
-        If set to true, this function will return the domains dictionary 
-        and will NOT add that dictionary to the proteome - i.e. the 
-        function basically becomes a parser for SHEPHARD-compliant 
-        domains files. 
+        If set to true, this function will return the domains dictionary
+        and will NOT add that dictionary to the proteome - i.e. the
+        function basically becomes a parser for SHEPHARD-compliant
+        domains files. Note that only lines whose unique_ID matches a
+        protein in the passed Proteome are included in the dictionary.
 
     safe : bool (default = True)
-        If set to True then any exceptions raised during the domain-adding 
-        process (i.e. after file parsing) are acted on. If set to false, 
-        exceptions simply mean the domain in question is skipped. Note if 
-        set to False, pre-existing domains with the same name would be 
-        silently overwritten (although this is not consider an error), 
-        while overwriting will trigger an exception in safe=True. There 
-        are various reasons domain addition could fail (start/end position 
+        If set to True then any exceptions raised during the domain-adding
+        process (i.e. after file parsing) are acted on. If set to false,
+        exceptions simply mean the domain in question is skipped. Note if
+        set to False, pre-existing domains with the same name would be
+        silently overwritten (although this is not consider an error),
+        while overwriting will trigger an exception in safe=True. There
+        are various reasons domain addition could fail (start/end position
         outside of the protein limits etc) and so if verbose=True then the
-        cause of an exception is also printed to screen. It is highly 
-        recommend that if you choose to use safe=False you also set 
-        verbose=True.       
+        cause of an exception is also printed to screen. It is highly
+        recommend that if you choose to use safe=False you also set
+        verbose=True.
 
     skip_bad : bool (default = True)
         Flag that means if bad lines (lines that trigger an exception) are
@@ -227,19 +236,27 @@ def add_domains_from_file(proteome, filename, delimiter='\t', autoname=False, re
         when skip_bad is True.
 
     verbose : bool (default  = True)
-        Flag that defines how 'loud' output is. Will warn about errors on 
-        adding domains.
+        Flag that defines how 'loud' output is. Will warn about errors on
+        adding domains, and if none of the lines in the file match a
+        protein in the Proteome.
 
     Returns
     -----------
     None or dict
-        If return_dictionary is set to False (default) then this function 
-        has no return value, but the domains are added to the Proteome object 
-        passed as the first argument. If return_dictionary is set to True 
+        If return_dictionary is set to False (default) then this function
+        has no return value, but the domains are added to the Proteome object
+        passed as the first argument. If return_dictionary is set to True
         the function returns the parsed domains dictionary without
         adding the newly-read domains to the proteome.
 
-    """        
+    Raises
+    -----------
+    InterfaceException
+        If the file cannot be read (e.g. it does not exist, is compressed,
+        or is not UTF-8 text), if the delimiter is invalid, or if more than
+        MAX_BAD_COUNT lines are malformed.
+
+    """
 
     # check first argument is a proteome
     interface_tools.check_proteome(proteome, 'add_domains_from_file (si_domains)')
@@ -249,6 +266,8 @@ def add_domains_from_file(proteome, filename, delimiter='\t', autoname=False, re
                                           delimiter = delimiter,
                                           skip_bad=skip_bad,
                                           preauthorized_uids = proteome.proteins)
+
+    interface_tools.warn_if_nothing_matched(domains_interface.n_unmatched, len(domains_interface.data), filename, verbose)
 
     if return_dictionary:
         return domains_interface.data
@@ -334,8 +353,12 @@ def add_domains_from_dictionary(proteome, domain_dictionary, autoname=False, saf
     # function.
 
     # check first argument is a proteome
-    interface_tools.check_proteome(proteome, 'add_domains (si_domains)')
-    
+    interface_tools.check_proteome(proteome, 'add_domains_from_dictionary (si_domains)')
+
+    # check the dictionary is correctly structured before we add anything,
+    # so malformed input fails cleanly rather than part-way through
+    interface_tools.check_annotation_dictionary(domain_dictionary, ['start', 'end', 'domain_type'], 'add_domains_from_dictionary (si_domains)')
+
     # iterate the (typically smaller) dictionary rather than every protein
     # in the proteome; protein() is an O(1) dict lookup
     for unique_ID in domain_dictionary:
@@ -349,11 +372,7 @@ def add_domains_from_dictionary(proteome, domain_dictionary, autoname=False, saf
             start       = domain['start']
             end         = domain['end']
             domain_type = domain['domain_type']
-
-            try:
-                ad          = domain['attributes']
-            except:
-                ad = {}
+            ad          = domain.get('attributes', {})
 
             # try and add the domain...
             try:
@@ -378,13 +397,16 @@ def add_domain_attributes_from_file(proteome, filename, delimiter='\t', safe=Tru
     if new domains are inclued the add_new flag determins if new domains 
     are added.
     
-    The function expects domain attribute files to have the following 
-    format:
+    The function expects a standard SHEPHARD domains file, i.e. one domain
+    defined per line (although the same protein can appear multiple
+    times)::
 
-    One domain defined per line (although the same protein can appear 
-    multiple times)::
-        
-       Unique_ID,  domain_name, key1:value1, key2:value2, ..., keyn:valuen
+       Unique_ID  start  end  domain_type  key1:value1  key2:value2 ... keyn:valuen
+
+    A domain in the file is matched to an existing domain in the Proteome
+    by its unique_ID, start, end, and domain_type. The attributes of a
+    matched domain are added to the existing domain; unmatched domains are
+    added as new domains if add_new is True.
 
     A couple of key points here:
 
@@ -392,38 +414,31 @@ def add_domain_attributes_from_file(proteome, filename, delimiter='\t', safe=Tru
 
     * Key value must be separated by a ':', as a result, any delimiter (other than ':') can be used, but ':' is reserved for this role.
 
+    * Lines whose unique_ID does not match a protein in the Proteome are ignored.
+
     Parameters
     ------------
     proteome : Proteome Object
         Proteome object to which attributes will be added
 
     filename : str
-        Name of the shephard protein attributes file to read
+        Name of the shephard domains file to read
 
-    delimiter : str (default = '\t')
-        String used as a delimiter on the input file. 
+    delimiter : str (default = '\\t')
+        String used as a delimiter on the input file.
 
     add_new : boolean (default = True)
-        If set to True then any new found domains are added to their 
-        associated protein. If False any unfound domains are not added 
-        and are skipped over. 
-
-        If a new domain is passed that does not have an associated 
-        protein in the passed proteome an exception will always be 
-        raised regardless of the status of this parameter.
+        If set to True then any new found domains are added to their
+        associated protein. If False any unfound domains are not added
+        and are skipped over.
 
     safe : bool (default = True)
-        If set to True then any exceptions raised during the 
-        protein_attribute-adding process are acted on. If set to False, 
-        exceptions simply mean the protein_attribute in question is skipped.         
-        Note if set to False, pre-existing protein_attributes with the same 
-        name would be silently overwritten (although this is not consider an 
-        error), while overwriting will trigger an exception in safe=True.
-        
-        The only reason protein attribute addition could fail is if the 
-        attribute already exists, so this is effectively a flag to define 
-        if pre-existing attributes should be overwritten (False) or not 
-        (True).
+        If set to True then any exceptions raised while adding an
+        attribute (or a new domain) are raised. If set to False, the
+        attribute or domain in question is skipped instead. Note if set
+        to False, pre-existing domain attributes with the same name will
+        be silently overwritten, while with safe=True trying to overwrite
+        an existing attribute raises an exception.
 
     skip_bad : bool (default = True)
         Flag that means if bad lines (lines that trigger an exception) are 
@@ -436,24 +451,28 @@ def add_domain_attributes_from_file(proteome, filename, delimiter='\t', safe=Tru
         when skip_bad is True.
     
     verbose : bool (default = True)
-        Flag that defines how 'loud' output is. Will warn about errors on 
-        adding attributes.
+        Flag that defines how 'loud' output is. Will warn about errors on
+        adding attributes, and if none of the lines in the file match a
+        protein in the Proteome.
 
     Returns
-    ----------- 
-    None or dict
-        If return_dictionary is set to False (default) then this function 
-        has no return value, but the protein_attributes are added to the 
-        Proteome object passed as the first argument. If return_dictionary 
-        is set to True the function returns the parsed domains_dictionary 
-        without adding the newly-read protein_attributes to the proteome.
-    
-    """        
+    -----------
+    None
+        No return value, but domain attributes (and possibly new domains)
+        are added to the Proteome object passed as the first argument.
+
+    """
     # check first argument is a proteome
     interface_tools.check_proteome(proteome, 'add_domain_attributes_from_file (si_domains)')
 
-    # next read in the domain file
-    domains_interface = _DomainsInterface(filename, delimiter, skip_bad=skip_bad)
+    # next read in the domain file. Lines for proteins that are not in the
+    # Proteome are ignored downstream anyway, so we skip them at parse time
+    domains_interface = _DomainsInterface(filename,
+                                          delimiter,
+                                          skip_bad=skip_bad,
+                                          preauthorized_uids=proteome.proteins)
+
+    interface_tools.warn_if_nothing_matched(domains_interface.n_unmatched, len(domains_interface.data), filename, verbose)
 
     # finally add the domains from the dictionary generated by the DomainsInterface parser
     add_domain_attributes_from_dictionary(proteome, 
@@ -469,25 +488,26 @@ def add_domain_attributes_from_dictionary(proteome, domain_dictionary, add_new=T
     Function that takes a correctly formatted Domains dictionary and will 
     add those associated attributes domains to the proteins in the Proteome.
     
-    Domains dictionaries are key-value pairs, where the key is a unique_ID 
-    associated  with a given protein, and the value is a list of 
-    dictionaries. Each subdictionary has four key-value pairs:
+    Domains dictionaries are key-value pairs, where the key is a unique_ID
+    associated  with a given protein, and the value is a list of
+    dictionaries (i.e. the same format used by add_domains_from_dictionary()).
+    Each subdictionary has the following key-value pairs:
 
-       * 'protein'  the unique_ID of the protein for which to domain is associated with
-                    
-       * 'domain_name' = domain type (string that names the domain)
+       * 'start' = start position (int showing start of the domain, starting at 1)
+
+       * 'end' = end position (int showing end of the domain, inclusive)
+
+       * 'domain_type' = domain type (string that names the domain)
 
        * 'attributes'  = dictionary of arbitrary key:value pairings (optional)
 
-    The start and end positions should be locations within the sequence 
-    defined by the unique_ID, and if they are out of the sequence bounds this 
-    will throw an exception. Domain type is a string that names the type of 
-    domain. The attributes dictionary is an arbitrary key-value pair dictionary 
-    where key-values map an arbitrary key to an arbitrary value (read in as 
-    strings).
-
-    In this way, each domain that maps to a give unique_ID will be added. Note 
-    the attribute is optional.
+    Each domain is matched to an existing domain in the protein by its
+    start, end, and domain_type. If a match is found the attributes are
+    added to the existing domain; if not, the domain is added as a new
+    domain when add_new is True. The start and end positions should be
+    locations within the sequence defined by the unique_ID, and if they
+    are out of the sequence bounds this will throw an exception. Entries
+    whose unique_ID does not match a protein in the Proteome are ignored.
 
     Parameters
     ----------
@@ -499,12 +519,10 @@ def add_domain_attributes_from_dictionary(proteome, domain_dictionary, add_new=T
         dictionaries.
 
     add_new : boolean (default = True)
-        If set to True then any new found domains are added to their 
-        associated protein. If False any unfound domains are not added 
-        and are skipped over. If a new domain is passed that does not 
-        have an associated protein in the passed proteome an exception 
-        will always be raised regardless of the status of this parameter.
-    
+        If set to True then any new found domains are added to their
+        associated protein. If False any unfound domains are not added
+        and are skipped over.
+
     safe : bool (default = True)
         If set to True then any exceptions raised during the Domain-adding 
         process are acted on. If set to False, exceptions simply mean the 
@@ -534,12 +552,15 @@ def add_domain_attributes_from_dictionary(proteome, domain_dictionary, add_new=T
 
 
     # check first argument is a proteome
-    interface_tools.check_proteome(proteome, 'add_domains (si_domains)')
-    
-    # iterate proteins with new domains 
+    interface_tools.check_proteome(proteome, 'add_domain_attributes_from_dictionary (si_domains)')
+
+    # check the dictionary is correctly structured before we add anything
+    interface_tools.check_annotation_dictionary(domain_dictionary, ['start', 'end', 'domain_type'], 'add_domain_attributes_from_dictionary (si_domains)')
+
+    # iterate proteins with new domains
     for unique_ID in domain_dictionary:
 
-        # check if protein in proteome  
+        # check if protein in proteome
         if unique_ID in proteome:
 
             # build dict of local domains with domain IDs as keys
@@ -547,15 +568,16 @@ def add_domain_attributes_from_dictionary(proteome, domain_dictionary, add_new=T
 
             # iterate new domains
             for new_domain in domain_dictionary[unique_ID]:
-                new_domain_ID = f"{new_domain['domain_type']}_{int(new_domain['start'])}_{int(new_domain['end'])}"
-                
-                # check if domain is in local domain by ID 
+
+                try:
+                    new_domain_ID = f"{new_domain['domain_type']}_{int(new_domain['start'])}_{int(new_domain['end'])}"
+                except (TypeError, ValueError):
+                    raise InterfaceException(f"add_domain_attributes_from_dictionary (si_domains): start and end must be integers, but got start=[{new_domain['start']}] and end=[{new_domain['end']}] for unique_ID [{unique_ID}]")
+
+                # check if domain is in local domain by ID
                 if new_domain_ID in local_domain_dict:
                     local_domain = local_domain_dict[new_domain_ID]
-                    try:
-                        ad = new_domain['attributes']
-                    except:
-                        ad = {}
+                    ad = new_domain.get('attributes') or {}
 
                     # merge attributes
                     for k, v in ad.items():
@@ -575,13 +597,10 @@ def add_domain_attributes_from_dictionary(proteome, domain_dictionary, add_new=T
                     # move on to next new domain
                     continue
 
-                # add new domain if new domain not found and flag is true 
+                # add new domain if new domain not found and flag is true
                 if add_new:
-                    try:
-                        ad = new_domain['attributes']
-                    except:
-                        ad = {}
-                    
+                    ad = new_domain.get('attributes', {})
+
                     # try and add the domain...
                     try:
                         proteome.protein(unique_ID).add_domain(new_domain['start'], new_domain['end'], new_domain['domain_type'], attributes=ad, safe=safe)
@@ -634,13 +653,17 @@ def write_domains(proteome, filename, delimiter='\t', domain_types=None):
 
     """
 
+    interface_tools.check_proteome(proteome, 'write_domains (si_domains)')
+    interface_tools.validate_delimiter(delimiter, 'write_domains (si_domains)')
+    interface_tools.check_output_file(filename, 'write_domains (si_domains)')
+
     # added so that we ensure domain_types is a list if passed
     if domain_types is not None:
         if type(domain_types) is not list:
             raise InterfaceException('When passing a domain_type this must be a list')
         
 
-    with open(filename, 'w') as fh:
+    with open(filename, 'w', encoding='utf-8') as fh:
         for protein in proteome:
             for d in protein.domains:
 
@@ -686,12 +709,15 @@ def write_domains_from_list(domain_list, filename, delimiter='\t'):
 
     """
 
+    interface_tools.validate_delimiter(delimiter, 'write_domains_from_list (si_domains)')
+    interface_tools.check_output_file(filename, 'write_domains_from_list (si_domains)')
+
     # first check if items in the list are Domain objects
     for d in domain_list:
         interface_tools.check_domain(d, 'write_domains_from_list')
 
 
-    with open(filename, 'w') as fh:
+    with open(filename, 'w', encoding='utf-8') as fh:
         for d in domain_list:
 
             line = __build_domain_line(d, delimiter)
@@ -724,9 +750,12 @@ def __build_domain_line(d, delimiter):
 
     """
 
-    # systematically construct each line in the file 
+    # systematically construct each line in the file. Note the free-text
+    # fields (unique_ID and domain_type) are cleaned of the delimiter, since
+    # e.g. a domain type of 'Zinc finger, C2H2' written with a comma delimiter
+    # would otherwise produce a file that cannot be read back in
     line = ''
-    line = line + str(d.protein.unique_ID) + delimiter
+    line = line + interface_tools.clean_string(d.protein.unique_ID, delimiter) + delimiter
 
     start = d.start
     line = line + str(start) + delimiter
@@ -734,17 +763,19 @@ def __build_domain_line(d, delimiter):
     end = d.end
     line = line + str(end) + delimiter
 
-    domain_type = d.domain_type    
+    domain_type = interface_tools.clean_string(d.domain_type, delimiter)
             
     # note last required element has no trailing delimiter
-    line = line + str(domain_type) 
+    line = line + domain_type
 
     if d.attributes:
         for k in d.attributes:
 
-            # note we clean the key as well as the value - a key containing a
-            # delimiter or a colon produces a file that cannot be read back in
-            atrbt = interface_tools.full_clean_string(d.attribute(k), delimiter)
+            # note the value is only cleaned of the delimiter (and newlines) - it
+            # may contain colons, since the reader splits each key:value pair on 
+            # the FIRST colon. The key, however, cannot contain a colon (or the
+            # delimiter), so it is cleaned of both
+            atrbt = interface_tools.clean_string(d.attribute(k), delimiter)
             key   = interface_tools.full_clean_string(k, delimiter)
             line = line + delimiter + f"{key}:{atrbt}" 
 

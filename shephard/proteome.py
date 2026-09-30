@@ -13,6 +13,8 @@ from .exceptions import ProteomeException
 from .protein import Protein
 from itertools import islice
 import copy
+import numbers
+import operator
 
 class Proteome:
     """
@@ -40,7 +42,7 @@ class Proteome:
 
     * ``unique_ID`` :  *str* - This must be unique with respect to all other unique_IDs in the set of proteins in the input list.
                                           
-    * ``attributes`` : *dict* - Dictionary of one or more attributes to apply to this protein. Key/value pairs in this dictionary can be arbitrary and are user defined.
+    * ``attributes`` : *dict* - Dictionary of one or more attributes to apply to this protein. Key/value pairs in this dictionary can be arbitrary and are user defined. This key is optional; if it is missing (or None) the protein has no attributes.
     
     
 
@@ -59,8 +61,8 @@ class Proteome:
     
     **Notes**
 
-    * NOTE that ALL FOUR of these are required for EACH protein, even if the 
-      attributes dictionary is empty.
+    * NOTE that ``sequence``, ``name`` and ``unique_ID`` are required for EACH 
+      protein, while ``attributes`` is optional.
 
     * The unique_ID is checked for uniqueness against all others in the Proteomes 
       and will throw and exception if it is, in fact, not unique.
@@ -99,10 +101,11 @@ class Proteome:
             'unique_ID'  : The unique identification number used for the 
                            protein (str)
             'attributes' : A dictionary of arbitrary key-value pairs to 
-                           associate with the protein (dict or None)
+                           associate with the protein (dict or None, 
+                           optional)
         
-        Additional keys/value pairs are ignored and ALL four of these must
-        be included. If any are missing for any protein entry this function 
+        Additional keys/value pairs are ignored. The first three keys must
+        be included; if any are missing for any protein entry this function 
         raises a ProteomeException.
 
         **Protein objects**
@@ -146,14 +149,16 @@ class Proteome:
         if attributes is None:            
             self._attributes = {}
         else:
-            self._attributes = attributes
+            self._attributes = dict(attributes)
 
-        # if no/empty input provided then we're done
-        if input_list is None or len(input_list) == 0:
+        # if no input provided then we're done
+        if input_list is None:
             return
 
-        # else try and add proteins - probably could be more soph
-        self.add_proteins(input_list)
+        # else try and add proteins. Note force_overwrite is passed through
+        # (previously it was accepted and documented, but dropped here, so
+        # duplicate unique_IDs always raised)
+        self.add_proteins(input_list, force_overwrite=force_overwrite)
 
 
 
@@ -170,7 +175,8 @@ class Proteome:
         Parameters
         -----------
         unique_id : string
-            String corresponding to a unique_ID associated with some protein
+            String corresponding to a unique_ID associated with some protein.
+            Note this is cast to a string (as unique_IDs always are).
 
         Returns
         ----------
@@ -178,10 +184,7 @@ class Proteome:
             Returns True if the passed ID is present, or False if not.
 
         """
-        if unique_id in self._records.keys():
-            return True
-        else:
-            return False
+        return str(unique_id) in self._records
 
 
 
@@ -218,7 +221,7 @@ class Proteome:
 
         Parameters
         -----------
-        unique_id : string
+        unique_ID : string
             String corresponding to a unique_ID associated with some protein
 
         safe : bool (default = True)
@@ -264,15 +267,15 @@ class Proteome:
         -----------
         sequence : string
             Amino acid sequence of the protein. Note  - no sanity check of 
-            the sequence is performed.
+            the sequence is performed, other than it being cast to a string.
 
         name : string
             String reflecting the protein name. Again this can be 
-            anything.
+            anything (it is cast to a string).
         
-        unique_id : string
+        unique_ID : string
             String corresponding to a unique_ID associated with some 
-            protein.
+            protein (cast to a string).
 
         attributes : dict (default = None)
             The attributes dictionary provides a key-value pairing for 
@@ -299,9 +302,11 @@ class Proteome:
 
         if unique_ID_str in self._records:
             if force_overwrite is False:
-                raise ProteomeException(f'Non-unique unitque_ID passed [{unique_ID_str}]')
+                raise ProteomeException(f'Non-unique unique_ID passed [{unique_ID_str}]')
 
-        self._records[unique_ID_str] = Protein(sequence, name, self, unique_ID_str, attributes)
+        # note we cast sequence and name to str, exactly as the protein 
+        # dictionary route (add_proteins) does
+        self.__set_record(unique_ID_str, Protein(str(sequence), str(name), self, unique_ID_str, attributes))
 
 
 
@@ -362,25 +367,27 @@ class Proteome:
 
         """
 
+        # a single protein dictionary (or a string) is iterable, so without 
+        # this check we would silently iterate over its keys (or characters)
+        # and add nothing
+        if not isinstance(input_list, (list, tuple)):
+            raise ProteomeException(f'Proteins must be passed as a list (or tuple) of protein dictionaries or Protein objects, but got an object of type [{type(input_list).__name__}]')
+
         # nothing to do if an empty list is passed
         if len(input_list) == 0:
             return
 
-        # cycles over every element in the input list and builds a new
-        # list where each
-        type_list = list(set([type(i) for i in input_list]))
-
-        # checks if only one type of object is found here
-        if len(type_list) > 1:
-            raise ProteomeException(f'Trying to add Proteins to a Proteome and the input_list contains more than one type {type_list}')
-
         # if we're using a list of protein dictionaries
-        if type_list[0] == dict:
+        if all(isinstance(i, dict) for i in input_list):
             self._add_proteins_dict(input_list, force_overwrite)
 
         # if we're using a list of Protein objects
-        elif type_list[0] == Protein:
+        elif all(isinstance(i, Protein) for i in input_list):
             self._add_proteins_Protein(input_list, force_overwrite)
+
+        else:
+            type_list = sorted(set(type(i).__name__ for i in input_list))
+            raise ProteomeException(f'Trying to add Proteins to a Proteome, but the input_list must contain only protein dictionaries or only Protein objects (found {type_list})')
 
         
 
@@ -402,7 +409,8 @@ class Proteome:
             'unique_ID'  : The unique identification number used for the 
                            protein (str)
             'attributes' : A dictionary of arbitrary key-value pairs to 
-                           associate with the protein (dict or None)
+                           associate with the protein (dict or None, 
+                           optional)
 
 
         This function is not be called directly, but instead used by 
@@ -426,28 +434,34 @@ class Proteome:
         
         """
         
-        # for each protein entry in the input list
+        # first pass - validate every entry BEFORE adding anything, so a bad
+        # entry (or a duplicate unique_ID) part-way through the list does not
+        # leave the Proteome half-populated
+        parsed = []
         for entry in input_list:
         
             try:
                 sequence       = str(entry['sequence'])
                 name           = str(entry['name'])
                 unique_ID      = str(entry['unique_ID'])
-                attributes     = entry['attributes']
+                attributes     = entry.get('attributes', None)
             except KeyError:
-                # if something goes wrong while extracting the four required attributes we build a 
+                # if something goes wrong while extracting the required attributes we build a 
                 # diagnosis string and then print this as we raise an exception. The goal here is to
                 # try and provide the user with as much info as possible to diagnose the problem
             
                 diagnosis_string = self.__build_diagnosis_string_proteome_construction(entry)
                 raise ProteomeException(f'{diagnosis_string}')
-            
-            if unique_ID in self._records:
-                if force_overwrite is False:
-                    raise ProteomeException(f'Non-unique unique_ID passed [{unique_ID}]')
 
-            # add in a new protein
-            self._records[unique_ID] = Protein(sequence, name, self, unique_ID, attributes)
+            general_utilities.variable_is_dictionary(attributes, ProteomeException, f'attributes for protein [{unique_ID}] must be a dictionary (or None)', or_none=True)
+
+            parsed.append((sequence, name, unique_ID, attributes))
+
+        self.__check_new_unique_IDs([p[2] for p in parsed], force_overwrite)
+
+        # second pass - add in the new proteins
+        for (sequence, name, unique_ID, attributes) in parsed:
+            self.__set_record(unique_ID, Protein(sequence, name, self, unique_ID, attributes))
 
 
     ## ------------------------------------------------------------------------
@@ -480,15 +494,14 @@ class Proteome:
         
         """
         
+        # check for duplicate unique_IDs BEFORE adding anything, so the
+        # Proteome is not left half-populated
+        self.__check_new_unique_IDs([entry.unique_ID for entry in input_list], force_overwrite)
+
         # for each protein entry in the input list
         for entry in input_list:
             
-            # get the unique ID and, if this ID is already found in the Proteome
-            # raise an exception UNLESS force_overwrite is True
             unique_ID = entry.unique_ID
-            if unique_ID in self._records:
-                if force_overwrite is False:
-                    raise ProteomeException(f'Non-unique unique_ID passed [{unique_ID}]')
 
 
             ##
@@ -502,36 +515,51 @@ class Proteome:
             # create new protein
             new_protein = Protein(entry.sequence, entry.name, self, entry.unique_ID)
 
-            # update attributes
-            for a in entry.attributes:
-                new_protein.add_attribute(a, copy.deepcopy(entry.attribute(a)))
+            # note that building the new Protein's annotations updates this
+            # Proteome's book-keeping as we go, so if anything goes wrong
+            # part-way through we have to undo those updates before 
+            # re-raising, otherwise (for example) a domain type from a Protein
+            # that was never added would linger in unique_domain_types
+            try:
 
-            # update domains
-            for d in entry.domains:
-                new_protein.add_domain(d.start, d.end, d.domain_type, copy.deepcopy(d._attributes))
+                # update attributes
+                for a in entry.attributes:
+                    new_protein.add_attribute(a, copy.deepcopy(entry.attribute(a)))
 
-            # update sites
-            for s in entry.sites:
-                new_protein.add_site(s.position, s.site_type, s.symbol, s.value, copy.deepcopy(s._attributes))
+                # update domains. Note autoname=True so that a Protein 
+                # carrying several perfectly-overlapping domains of the same 
+                # type (i.e. ones that were themselves added with 
+                # autoname=True) can still be copied; the domains are copied
+                # in their original order, so they get the same names
+                for d in entry.domains:
+                    new_protein.add_domain(d.start, d.end, d.domain_type, copy.deepcopy(d._attributes), autoname=True)
 
-            # update tracks
-            for t in entry.tracks:
+                # update sites
+                for s in entry.sites:
+                    new_protein.add_site(s.position, s.site_type, s.symbol, s.value, copy.deepcopy(s._attributes))
 
-                # use the track_type rather than the truthiness of the
-                # values list so that an all-zero / empty values track is
-                # still correctly copied as a values track
-                #
-                # Note we can get away with a shallow copy of the track data
-                # because we know these tracks will only have ints or chars in
-                # their elements, which are appropriately copied by a shallow
-                # copy. The attributes, in contrast, can be arbitrary objects,
-                # so those are deep copied (as they are for Domains and Sites)
-                if t.track_type == 'values':
-                    new_protein.add_track(t.name, t.values.copy(), None, attributes=copy.deepcopy(t._attributes))
-                else:
-                    new_protein.add_track(t.name, None, t.symbols.copy(), attributes=copy.deepcopy(t._attributes))
+                # update tracks
+                for t in entry.tracks:
 
-            self._records[unique_ID] = new_protein
+                    # use the track_type rather than the truthiness of the
+                    # values list so that an all-zero / empty values track is
+                    # still correctly copied as a values track
+                    #
+                    # Note we can get away with a shallow copy of the track data
+                    # because we know these tracks will only have ints or chars in
+                    # their elements, which are appropriately copied by a shallow
+                    # copy. The attributes, in contrast, can be arbitrary objects,
+                    # so those are deep copied (as they are for Domains and Sites)
+                    if t.track_type == 'values':
+                        new_protein.add_track(t.name, t.values.copy(), None, attributes=copy.deepcopy(t._attributes))
+                    else:
+                        new_protein.add_track(t.name, None, t.symbols.copy(), attributes=copy.deepcopy(t._attributes))
+
+            except Exception:
+                self.__forget_protein_annotations(new_protein)
+                raise
+
+            self.__set_record(unique_ID, new_protein)
            
             
 
@@ -567,10 +595,115 @@ class Proteome:
         unique_ID_str = str(unique_ID)
 
         if unique_ID_str in self._records:
+
+            # note we remove the Protein's domains, sites and tracks from the
+            # Proteome's book-keeping - previously these lingered, so (for 
+            # example) unique_domain_types still listed a domain type after 
+            # every Protein carrying it had been removed
+            self.__forget_protein_annotations(self._records[unique_ID_str])
             del self._records[unique_ID_str]
         else:
             if safe:
                 raise ProteomeException(f'Passed unique_ID [{unique_ID_str}] not found in this proteome')
+
+
+    ## ------------------------------------------------------------------------
+    ##
+    def __check_new_unique_IDs(self, unique_IDs, force_overwrite):
+        """
+        INTERNAL FUNCTION (not for public API use)
+
+        Checks a list of unique_IDs that are about to be added to the 
+        Proteome. Unless force_overwrite is True, an exception is raised if
+        any unique_ID is already in the Proteome or appears more than once
+        in the list.
+
+        Parameters
+        ---------------
+        unique_IDs : list of str
+            unique_IDs about to be added.
+
+        force_overwrite : bool
+            If True no check is performed (duplicates overwrite).
+
+        Returns
+        ---------------
+        None
+
+        """
+
+        if force_overwrite:
+            return
+
+        seen = set()
+        for unique_ID in unique_IDs:
+            if unique_ID in self._records or unique_ID in seen:
+                raise ProteomeException(f'Non-unique unique_ID passed [{unique_ID}]')
+            seen.add(unique_ID)
+
+
+    ## ------------------------------------------------------------------------
+    ##
+    def __set_record(self, unique_ID, new_protein):
+        """
+        INTERNAL FUNCTION (not for public API use)
+
+        Stores a (fully built) Protein under unique_ID. If this over-writes 
+        an existing Protein, the old Protein's domains, sites and tracks are 
+        first removed from the Proteome's book-keeping.
+
+        Parameters
+        ---------------
+        unique_ID : str
+            unique_ID the Protein will be stored under.
+
+        new_protein : shephard.protein.Protein
+            The Protein to store.
+
+        Returns
+        ---------------
+        None
+
+        """
+
+        old_protein = self._records.get(unique_ID, None)
+
+        if old_protein is not None and old_protein is not new_protein:
+            self.__forget_protein_annotations(old_protein)
+
+        self._records[unique_ID] = new_protein
+
+
+    ## ------------------------------------------------------------------------
+    ##
+    def __forget_protein_annotations(self, protein):
+        """
+        INTERNAL FUNCTION (not for public API use)
+
+        Decrements the Proteome's domain type, site type, and track name 
+        book-keeping for every annotation on the passed Protein. Called when
+        a Protein is removed from (or over-written in) the Proteome.
+
+        Parameters
+        ---------------
+        protein : shephard.protein.Protein
+            Protein whose annotations are being forgotten.
+
+        Returns
+        ---------------
+        None
+
+        """
+
+        for d in protein._domains.values():
+            self._Protein__decrement_domain_types(d.domain_type)
+
+        for position in protein._sites:
+            for site in protein._sites[position]:
+                self._Protein__decrement_site_types(site.site_type)
+
+        for t in protein._tracks.values():
+            self._Protein__decrement_track_names(t.name)
             
 
 
@@ -586,7 +719,8 @@ class Proteome:
         ------------
         input_list : list of str
             List that contains the unique IDs that will be used to select 
-            proteins for deletion.
+            proteins for deletion. Note a single unique_ID must still be
+            passed as a list.
 
         safe : bool (default = True)
             Flag that if set to True means if a passed unique_ID is missing 
@@ -600,7 +734,13 @@ class Proteome:
 
         """
 
-        for unique_ID in input_list:
+        # a bare string is iterable, so without this check 
+        # remove_proteins('12') would remove proteins '1' and '2'
+        if isinstance(input_list, str):
+            raise ProteomeException(f'remove_proteins() expects a list of unique_IDs, but got the string [{input_list}]; use remove_protein() to remove a single protein')
+
+        # note we take a copy, so passing (e.g.) self.proteins is safe
+        for unique_ID in list(input_list):
             self.remove_protein(unique_ID, safe=safe)
             
 
@@ -650,8 +790,8 @@ class Proteome:
              of the valid names).
              
         safe : bool (default = True)
-            Flag which if true with throw an exception if an attribute with 
-            the same name already exists.
+            Flag which if true will throw an exception if the requested 
+            attribute is missing. If False, None is returned instead.
             
         Returns
         ---------
@@ -919,8 +1059,9 @@ class Proteome:
         Returns
         -----------
         list
-            Returns a list of Domain objects that match the requested type. 
-            Objects are ordered by starting position in sequence.
+            Returns a list of Site objects that match the requested type(s).
+            Sites are grouped by protein (in the order proteins appear in the
+            Proteome), and within each protein are sorted N- to C-terminal.
                                 
         """
         return_list = []
@@ -1111,7 +1252,9 @@ class Proteome:
     def __contains__(self, m):
         """
         Enables the syntax X in Proteome to be used, where X can be 
-        either a unique ID or a Proteome object.
+        either a unique ID or a Protein object. Note that (as with 
+        ``Proteome.protein()``) an integer unique_ID is cast to a string, so
+        ``0 in P`` is True if a protein has the unique_ID '0'.
 
         .. code-block:: python
 
@@ -1121,17 +1264,11 @@ class Proteome:
 
         """
 
-        if type(m) == str:
-            if m in self._records.keys():
-                return True
-            else:
-                return False
+        if isinstance(m, Protein):
+            return m.unique_ID in self._records
 
-        elif type(m) == Protein:
-            if m.unique_ID in self._records.keys():
-                return True
-            else:
-                return False
+        elif isinstance(m, str) or (isinstance(m, numbers.Integral) and not isinstance(m, bool)):
+            return str(m) in self._records
 
         # any other type cannot be contained in a Proteome
         else:
@@ -1155,10 +1292,18 @@ class Proteome:
 
         """
 
+        # accept anything that behaves as an integer index (e.g. numpy 
+        # integers), but not booleans
+        if not isinstance(key, (slice, bool)):
+            try:
+                key = operator.index(key)
+            except TypeError:
+                pass
+
         # islice consumes the records iterator lazily, so an int index only
         # walks up to `key` rather than materialising every Protein on each
         # access (previously O(P) per index -> O(P^2) when iterated)
-        if isinstance(key, int):
+        if isinstance(key, int) and not isinstance(key, bool):
 
             # negative indices are counted back from the end, as they are for
             # any other Python sequence
@@ -1290,9 +1435,13 @@ class Proteome:
             self._track_name_to_track_type[track_name] = track_type
 
         else:
-            self._unique_track_names[track_name] = self._unique_track_names[track_name] + 1
+
+            # note we check the type BEFORE incrementing the count - previously
+            # a rejected Track was still counted, so its name lingered forever
             if self._track_name_to_track_type[track_name] != track_type:
                 raise ProteomeException(f"Tried to assigned track name [{track_name}] as a [{track_type}] track, but this track was already assigned as a [{self._track_name_to_track_type[track_name]}] track. Cannot have two tracks with the same name but different types")
+
+            self._unique_track_names[track_name] = self._unique_track_names[track_name] + 1
             
 
     ## ------------------------------------------------------------------------

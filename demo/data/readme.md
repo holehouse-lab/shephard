@@ -1,1 +1,1 @@
-This directory contains simple limited data files used by the demo notebooks
+This directory is reserved for small data files used by the demo notebooks. At present the demos use the test data that ships with SHEPHARD itself, which can be found with `shephard.get_data('test_data')`.

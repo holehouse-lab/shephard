@@ -1,7 +1,12 @@
 Examples
 =================
 
-Most examples are provided as stand-alone runnable notebooks on the `SHEPHARD colab repository <https://github.com/holehouse-lab/shephard-colab>`_, but a few representative snippets are included here. They illustrate the kind of integrative, proteome-wide questions SHEPHARD is designed to make easy to ask.
+A few representative snippets are included on this page. They illustrate the kind of integrative, proteome-wide questions SHEPHARD is designed to make easy to ask.
+
+Worked, runnable notebooks are also available:
+
+* The `SHEPHARD GitHub repository <https://github.com/holehouse-lab/shephard>`_ includes short, focussed examples and tutorials in `tutorials_and_examples/ <https://github.com/holehouse-lab/shephard/tree/master/tutorials_and_examples>`_, and complete demo analyses in `demo/ <https://github.com/holehouse-lab/shephard/tree/master/demo>`_ (including a fuller version of Example 2 below, and a walkthrough of the UniProt API). If you are new to SHEPHARD, the `tutorials and examples readme <https://github.com/holehouse-lab/shephard/tree/master/tutorials_and_examples>`_ suggests an order in which to work through them. Every notebook is saved with its outputs, so it can be read on GitHub without running anything.
+* Google Colab notebooks, which need no local installation at all, are available on the `SHEPHARD colab repository <https://github.com/holehouse-lab/shephard-colab>`_.
 
 Example 1: domains at the N-terminus
 --------------------------------------
@@ -52,8 +57,10 @@ A recurring observation in the literature is that intrinsically disordered regio
             if d.domain_type == 'IDR':
                 idr_residues += len(d)
 
-                # ... count the PTM sites inside the IDR
-                ptm_residues_in_idrs += len(d.sites)
+                # ... count the residues inside the IDR that carry one or
+                # more PTM sites (note d.site_positions rather than d.sites,
+                # since a residue can carry several PTMs)
+                ptm_residues_in_idrs += len(d.site_positions)
 
     frac = ptm_residues_in_idrs / idr_residues
     print(f'{frac:.3%} of IDR residues carry a PTM site')

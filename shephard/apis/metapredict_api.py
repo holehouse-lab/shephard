@@ -8,25 +8,27 @@
 
 import inspect
 
-from shephard.exceptions import APIException
+from shephard.exceptions import APIException, ProteinException
+from shephard.interfaces import interface_tools
 
-## Check metapredict is installed. Note we deliberately do NOT run a prediction
-## here - importing this module should be free, so the version check happens
-## lazily the first time one of the API functions is actually called.
-try:
-    import metapredict as meta
-
-except ModuleNotFoundError:
-    meta = None
+## Note we deliberately do NOT import metapredict (or run a prediction) here.
+## Importing metapredict pulls in PyTorch, which takes several seconds, and
+## because shephard.apis imports this module that cost was previously paid by
+## anyone importing ANY of the APIs (e.g. just to read a FASTA file). Instead,
+## metapredict is imported (and its version checked) the first time one of the
+## API functions is actually called. 'meta' is set to None if metapredict is
+## not installed.
+_NOT_LOADED = object()
+meta = _NOT_LOADED
 
 
 ## ------------------------------------------------------------------------
 ##
 def _check_metapredict():
     """
-    Internal function that ensures metapredict is installed and is a version
-    we can work with. Called at the top of every public function in this
-    module.
+    Internal function that imports metapredict (if it has not been imported
+    already) and ensures it is installed and is a version we can work with.
+    Called at the top of every public function in this module.
 
     Returns
     -----------------
@@ -36,6 +38,15 @@ def _check_metapredict():
 
     """
 
+    global meta
+
+    if meta is _NOT_LOADED:
+        try:
+            import metapredict
+            meta = metapredict
+        except ModuleNotFoundError:
+            meta = None
+
     if meta is None:
         raise APIException('Unable to import metapredict.\nTo use the metapredict API, make sure metapredict is installed. This can be done as follows:\n\npip install metapredict')
 
@@ -43,6 +54,114 @@ def _check_metapredict():
     # are working with an older release
     if 'version' not in inspect.signature(meta.predict_disorder).parameters:
         raise APIException('SHEPHARD requires metapredict V3 or higher. Please upgrade:\n\npip install --upgrade metapredict')
+
+
+## ------------------------------------------------------------------------
+##
+def _predict(proteome, **kwargs):
+    """
+    Internal function that runs a batch metapredict prediction over every
+    protein in the Proteome, re-raising any error from metapredict as an 
+    APIException (so that ``except ShephardException`` catches it).
+
+    Parameters
+    -----------------
+    proteome : shephard.proteome.Proteome
+        Proteome to predict over.
+
+    **kwargs
+        Passed to metapredict.predict_disorder()
+
+    Returns
+    -----------------
+    tuple
+        (uid2seq, predictions), where uid2seq maps unique_IDs to sequences
+        and predictions is the dictionary returned by metapredict. Returns
+        ({}, {}) for an empty Proteome.
+
+    """
+
+    interface_tools.check_proteome(proteome, 'metapredict_api')
+
+    uid2seq = {}
+    for p in proteome:
+        uid2seq[p.unique_ID] = p.sequence
+
+    # metapredict raises on an empty input, so there is nothing to do here
+    if len(uid2seq) == 0:
+        return (uid2seq, {})
+
+    try:
+        D = meta.predict_disorder(uid2seq, **kwargs)
+    except Exception as e:
+        raise APIException(f'metapredict failed to predict disorder ({type(e).__name__}: {e})') from e
+
+    return (uid2seq, D)
+
+
+## ------------------------------------------------------------------------
+##
+def _check_for_clashes(proteome, uid2domains, track_name):
+    """
+    Internal function that checks - BEFORE anything is added - that none of 
+    the Domains or Tracks about to be added already exist, so that with 
+    safe=True a clash raises an exception without leaving the Proteome 
+    half-annotated.
+
+    Parameters
+    -----------------
+    proteome : shephard.proteome.Proteome
+        Proteome being annotated.
+
+    uid2domains : dict
+        Dictionary mapping unique_IDs to a list of (start, end, domain_type)
+        tuples that are about to be added.
+
+    track_name : str or None
+        Name of the Track about to be added to every protein (or None if no
+        Track is being added).
+
+    Returns
+    -----------------
+    None
+        No return value, but raises a ProteinException on a clash (the same
+        exception Protein.add_track()/add_domain() would raise).
+
+    """
+
+    for unique_ID in uid2domains:
+        protein = proteome.protein(unique_ID)
+
+        if track_name is not None and track_name in protein.track_names:
+            raise ProteinException(f'Protein [{unique_ID}] already has a Track named [{track_name}]; nothing has been added. Use safe=False to overwrite existing Tracks')
+
+        for (start, end, domain_type) in uid2domains[unique_ID]:
+            if protein.domain(f'{domain_type}_{start}_{end}', safe=False) is not None:
+                raise ProteinException(f'Protein [{unique_ID}] already has a [{domain_type}] domain at {start}-{end}; nothing has been added. Use safe=False to overwrite existing Domains')
+
+
+## ------------------------------------------------------------------------
+##
+def _planned_domains(D, uid2seq, name, annotate_folded_domains, folded_domain_name):
+    """
+    Internal function that converts metapredict's (0-indexed, half-open)
+    domain boundaries into the (1-indexed, inclusive) Domains that will be
+    added to each protein.
+
+    Returns
+    -----------------
+    dict
+        Dictionary mapping unique_IDs to a list of (start, end, domain_type)
+        tuples.
+
+    """
+    planned = {}
+    for k in uid2seq:
+        X = D[k]
+        planned[k] = [(b[0]+1, b[1], name) for b in X.disordered_domain_boundaries]
+        if annotate_folded_domains:
+            planned[k].extend([(b[0]+1, b[1], folded_domain_name) for b in X.folded_domain_boundaries])
+    return planned
 
 
 ## ------------------------------------------------------------------------
@@ -100,8 +219,9 @@ def annotate_proteome_with_disorder_track(proteome,
 
     safe : bool
         Flag which, if set to False, means the function overwrites 
-        existing tracks and domains if present. If True, overwriting
-        will trigger an exception.
+        existing Tracks with the same name if present. If True, an 
+        existing Track with the same name triggers an exception, which is
+        raised BEFORE any Tracks are added.
         Default = True.
         
     Returns
@@ -113,12 +233,10 @@ def annotate_proteome_with_disorder_track(proteome,
     """
     _check_metapredict()
 
-    uid2seq = {}
-    for p in proteome:
-        uid2seq[p.unique_ID] = p.sequence
+    (uid2seq, D) = _predict(proteome, device=device, show_progress_bar=show_progress_bar, version=version)
 
-    # batch predict disorder
-    D = meta.predict_disorder(uid2seq, device=device, show_progress_bar=show_progress_bar, version=version)
+    if safe:
+        _check_for_clashes(proteome, {k: [] for k in uid2seq}, name)
 
     for k in uid2seq:
         proteome.protein(k).add_track(name, values=D[k][1], safe=safe)
@@ -203,10 +321,13 @@ def annotate_proteome_with_disordered_domains(proteome,
         Default  =  True
 
     safe : bool
-        Flag which, if set to False, means the function overwrites 
-        existing tracks and domains if present. If True, overwriting
-        will trigger an exception.
-        Default = True.
+        If True (default), trying to add a Domain that already exists (i.e.
+        a Domain of the same type with exactly the same start and end) 
+        triggers an exception, which is raised BEFORE any Domains are 
+        added. If False, such a Domain is over-written. Note that other 
+        pre-existing Domains (e.g. IDRs from an earlier run with a 
+        different disorder_threshold) are NOT removed, so to re-annotate 
+        a Proteome you should first remove the old Domains.
         
     Returns
     -----------------
@@ -218,23 +339,16 @@ def annotate_proteome_with_disordered_domains(proteome,
     
     _check_metapredict()
 
-    uid2seq = {}
-    for p in proteome:
-        uid2seq[p.unique_ID] = p.sequence
+    (uid2seq, D) = _predict(proteome, device=device, show_progress_bar=show_progress_bar, version=version, return_domains=True, disorder_threshold=disorder_threshold)
 
-    # batch predict disorder
-    D = meta.predict_disorder(uid2seq, device=device, show_progress_bar=show_progress_bar, version=version, return_domains=True, disorder_threshold=disorder_threshold)
+    planned = _planned_domains(D, uid2seq, name, annotate_folded_domains, folded_domain_name)
 
-    for k in uid2seq:
+    if safe:
+        _check_for_clashes(proteome, planned, None)
 
-        X = D[k]
-
-        for boundaries in X.disordered_domain_boundaries:
-            proteome.protein(k).add_domain(boundaries[0]+1, boundaries[1], name, safe=safe)
-
-        if annotate_folded_domains:
-            for boundaries in X.folded_domain_boundaries:
-                proteome.protein(k).add_domain(boundaries[0]+1, boundaries[1], folded_domain_name, safe=safe)
+    for k in planned:
+        for (start, end, domain_type) in planned[k]:
+            proteome.protein(k).add_domain(start, end, domain_type, safe=safe)
 
 
 
@@ -254,11 +368,11 @@ def annotate_proteome_with_disorder_tracks_and_disordered_domains(proteome,
     Function that annotates a proteome with disorder Tracks and
     disorder Domains for every protein. 
 
-    By default, disorder Tracks are named 'disoder', although
+    By default, disorder Tracks are named 'disorder', although
     this can be changed by setting the `track_name` parameter.
 
     By default, disordered Domains are named as 'IDR's, although
-    this can be changed by setting the `name` parameter.
+    this can be changed by setting the `domain_name` parameter.
 
     In addition, if requested, folded domains can also be annotated
     as those domains which are not IDRs. These folded domains are
@@ -325,10 +439,14 @@ def annotate_proteome_with_disorder_tracks_and_disordered_domains(proteome,
         Default  =  True
 
     safe : bool
-        Flag which, if set to False, means the function overwrites 
-        existing tracks and domains if present. If True, overwriting
-        will trigger an exception.
-        Default = True.
+        If True (default), trying to add a Track that already exists, or a
+        Domain that already exists (i.e. a Domain of the same type with 
+        exactly the same start and end), triggers an exception, which is 
+        raised BEFORE anything is added. If False, such Tracks and Domains
+        are over-written. Note that other pre-existing Domains (e.g. IDRs 
+        from an earlier run with a different disorder_threshold) are NOT 
+        removed, so to re-annotate a Proteome you should first remove the
+        old Domains.
         
     Returns
     -----------------
@@ -341,27 +459,19 @@ def annotate_proteome_with_disorder_tracks_and_disordered_domains(proteome,
     
     _check_metapredict()
 
-    uid2seq = {}
-    for p in proteome:
-        uid2seq[p.unique_ID] = p.sequence
-
     # batch predict disorder annotations/scores
-    D = meta.predict_disorder(uid2seq, device=device, show_progress_bar=show_progress_bar, version=version, return_domains=True, disorder_threshold=disorder_threshold)
+    (uid2seq, D) = _predict(proteome, device=device, show_progress_bar=show_progress_bar, version=version, return_domains=True, disorder_threshold=disorder_threshold)
+
+    planned = _planned_domains(D, uid2seq, domain_name, annotate_folded_domains, folded_domain_name)
+
+    if safe:
+        _check_for_clashes(proteome, planned, track_name)
 
     # for each unique ID
     for k in uid2seq:
 
-        # X = DisorderObject
-        X = D[k]
+        for (start, end, domain_type) in planned[k]:
+            proteome.protein(k).add_domain(start, end, domain_type, safe=safe)
 
-        # cycle through IDR boundaries
-        for boundaries in X.disordered_domain_boundaries:
-            proteome.protein(k).add_domain(boundaries[0]+1, boundaries[1], domain_name, safe=safe)
-
-        if annotate_folded_domains:
-            for boundaries in X.folded_domain_boundaries:
-                proteome.protein(k).add_domain(boundaries[0]+1, boundaries[1], folded_domain_name, safe=safe)
-
-
-        proteome.protein(k).add_track(track_name, values=X.disorder, safe=safe)
+        proteome.protein(k).add_track(track_name, values=D[k].disorder, safe=safe)
 

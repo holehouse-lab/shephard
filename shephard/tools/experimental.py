@@ -62,6 +62,9 @@ def get_site_density_in_domain_normalized_by_protein(domain, site_types, sample_
     # one or more sites, rather than the number of sites
     density_of_sites_in_domain = len(domain.get_sites_by_type(site_types, return_list=True))/domain_size
 
+    if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 1:
+        raise UtilitiesException(f'sample_size must be a positive integer, but got [{sample_size!r}]')
+
     # next, for sample_size iterations we're going to...
     count = 0
     for _ in range(0, sample_size):

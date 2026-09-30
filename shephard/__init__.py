@@ -19,12 +19,37 @@ else:
     from ._version import __version__
 
 def get_version():
+    """
+    Returns the installed version of SHEPHARD.
+
+    Returns
+    -------
+    str
+        The SHEPHARD version string (e.g. '0.2.5').
+
+    """
     return __version__
 
 _ROOT = os.path.abspath(os.path.dirname(__file__))
 def get_data(path):
     """
-    This function 
+    Returns the absolute path to a file (or directory) in the data directory
+    that ships with SHEPHARD. This is mostly useful for getting hold of the
+    bundled test data, e.g. ``shephard.get_data('test_data/testset_1.fasta')``.
+
+    Note that this function simply builds the path; it does not check that
+    the file exists.
+
+    Parameters
+    ----------
+    path : str
+        Path relative to the SHEPHARD data directory.
+
+    Returns
+    -------
+    str
+        Absolute path to the requested file or directory.
+
     """
     return os.path.join(_ROOT, 'data', path)
 

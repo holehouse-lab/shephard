@@ -62,17 +62,22 @@ class Domain:
             arbitrary metadata associated with it.        
         """
         
+        # cast (and validate) start and end BEFORE comparing them, so e.g.
+        # string positions are not compared lexicographically
+        start = general_utilities.cast_position(start, DomainException, name='Domain start')
+        end = general_utilities.cast_position(end, DomainException, name='Domain end')
+
         if start > end:
-            raise DomainException(f"Trying to a domain to protein [{protein!s}] where start site is bigger than the end site (positions: {int(start)}-{int(end)} - this does not work!")
+            raise DomainException(f"Trying to add a domain to protein [{protein!s}] where start site is bigger than the end site (positions: {start}-{end} - this does not work!")
 
         # check the domain falls within the region
-        helper_string=f"Trying to add domain to protein [{protein}] at positions [{int(start)}-{int(end)}] - this falls outside the protein's dimensions [{int(1)}-{int(protein._len)}]"
+        helper_string=f"Trying to add domain to protein [{protein}] at positions [{start}-{end}] - this falls outside the protein's dimensions [1-{protein._len}]"
         protein._check_position_is_valid(start, helper_string)
         protein._check_position_is_valid(end, helper_string) 
 
         # assign if all OK
-        self._start = int(start)
-        self._end   = int(end)
+        self._start = start
+        self._end   = end
 
         self._protein = protein         
         self._domain_type = domain_type
@@ -80,10 +85,12 @@ class Domain:
 
         general_utilities.variable_is_dictionary(attributes, DomainException, f'attributes argument passed to domain {self._domain_type} [{int(self._start)}-{int(self._end)}] in protein {self._protein} is not a dictionary', or_none=True)
 
+        # note we take a (shallow) copy so annotations built from the same
+        # attributes dictionary do not end up sharing (and mutating) it
         if attributes is None:
             self._attributes = {}
         else:
-            self._attributes = attributes
+            self._attributes = dict(attributes)
 
         # update unique domain types
         protein.proteome.__update_domain_types(self._domain_type)
@@ -127,8 +134,8 @@ class Domain:
              of the valid names)
 
         safe : bool (default = True)
-            Flag which if true with throw an exception if an attribute 
-            with the same name already exists.
+            Flag which if true will throw an exception if the requested 
+            attribute is missing. If False, None is returned instead.
             
         Returns
         ---------
@@ -302,12 +309,17 @@ class Domain:
     ##      
     def update_domain_name(self, new_name):
         """
-        Function that updates the domains name
+        Function that updates the domains name. The domain name is the key 
+        the parent Protein uses to store the Domain, so the Protein is 
+        updated too, which means the Domain can then be retrieved with 
+        ``Protein.domain(new_name)`` (and removed with 
+        ``Protein.remove_domain()``) as normal.
         
         Parameters
         -----------
         new_name : str
-            String passed as new name
+            String passed as new name. Must not be the name of another 
+            Domain in the same Protein.
 
         Returns
         -----------
@@ -315,6 +327,25 @@ class Domain:
             Nothing but sets the name to be the new name
 
         """
+
+        new_name = str(new_name)
+
+        if new_name == self._domain_name:
+            return
+
+        protein_domains = self._protein._domains
+
+        if new_name in protein_domains:
+            raise DomainException(f'Cannot rename domain [{self._domain_name}] to [{new_name}] because a domain with that name already exists in protein {self._protein}')
+
+        # re-key the Domain inside the Protein (previously only the Domain's
+        # own name was changed, so the Protein could no longer find it and it
+        # could never be removed). Note we only do this if the Protein really
+        # holds this exact Domain under the old name
+        if protein_domains.get(self._domain_name, None) is self:
+            del protein_domains[self._domain_name]
+            protein_domains[new_name] = self
+
         self._domain_name = new_name
 
 
@@ -406,7 +437,8 @@ class Domain:
     @property
     def site_positions(self):
         """
-        Get list of all sites inside the domain.
+        Get list of the positions inside the domain that have one or more 
+        sites.
         
         Returns
         --------
@@ -420,11 +452,11 @@ class Domain:
     ##
     def site(self, position):
         """
-        Returns the list of sites that are found at a given position. Note 
-        that - in generalsite() should be used to retrieve sites you know 
-        exist while get_sites_by_position() offers a way to more safely get 
-        sites at a position. Site will throw an exception if the position 
-        passed does not exist (while get_sites_by_position() will not).
+        Returns the list of sites that are found at a given position inside
+        the domain. This will throw an exception if the position is outside
+        the domain or has no sites; the ``Domain.sites`` property or 
+        ``Protein.get_sites_by_position()`` offer ways to get sites that 
+        do not raise.
 
         Parameters
         -------------
@@ -436,15 +468,16 @@ class Domain:
         list
             Returns a list with between 1 and n sites. Will raise an 
             exception if the passed position cannot be found in the 
-            codebase.
+            codebase. Note the list is a copy of the Protein's internal 
+            list, so it is safe to modify.
         """
 
-        ipos = int(position)
+        ipos = general_utilities.cast_position(position, DomainException)
 
         if sequence_utilities.inside_region(self.start, self.end, ipos):
             if ipos not in self._protein._sites:
                 raise DomainException(f'No sites found at position [{int(ipos)}] in domain [{self!s}]')
-            return self._protein._sites[ipos]
+            return list(self._protein._sites[ipos])
         else:
             raise DomainException(f'Passed position [{int(ipos)}] is outside of the domain boundaries [{int(self.start)}-{int(self.end)}]')
 
@@ -532,7 +565,7 @@ class Domain:
             try:
                 return t.values_region(self._start, self._end)
             except (TypeError, TrackException):
-                if t.values is None:
+                if t.track_type != 'values':
                     raise DomainException('Passed associated track has no values - try get_track_symbols')
                 else:
                     raise DomainException('Error with passed associated track')
@@ -575,7 +608,7 @@ class Domain:
             try:
                 return t.symbols_region(self._start, self._end)
             except (TypeError, TrackException):
-                if t.symbols is None:
+                if t.track_type != 'symbols':
                     raise DomainException('Passed associated track has no symbols - try get_track_values')
                 else:
                     raise DomainException('Error with passed associated track')

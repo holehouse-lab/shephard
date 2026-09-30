@@ -28,6 +28,9 @@ Here:
 * The `<output file>` is the name of the file you want dommap2shephard to write to
 * The `--uniprot` flag is a flag which, if provided, means DomainMapper files generated from UniProt derived FASTA files use the UniProt ID as the protein identifier, otherwise the identifier used is extracted by DomainMapper.
 
+#### Demo notebook
+[`demo_domainmapper.ipynb`](demo_domainmapper.ipynb) walks through (1) converting DomainMapper output into a SHEPHARD Domains file using the small example file in this directory (`test_data.out`), and (2) an example analysis of the whole human proteome - finding proteins made up of three or more RNA recognition motifs (RRMs) and no other domains - using precomputed DomainMapper domains from the [shephard-data repository](https://github.com/holehouse-lab/shephard-data). The notebook downloads the files it needs (~30 MB) into a local `shephard-data/` folder the first time it is run.
+
 #### A note on software dependencies
 DomainMapper is a third-party tool – that is, it's a software tool that was not developed by the Holehouse lab. As such, we provide `dommap2shephard.py` as a convenient script to help assign SHEPHARD domains from DomainMapper-derived files, but do not formally couple the SHEPHARD code base to DomainMapper. That is, DomainMapper is not a dependency of SHEPHARD. 
 
@@ -59,7 +62,7 @@ After this, we move into the Domain attributes. This is where most of the useful
 16. `domain_unique_string` - A unique string that defines this domain for easy external referencing. The string has the format: `<UID>_domain_<domain_count>_<domain_type>_idx_<start>_<end>_<domain_index>`, e.g. this might look like `P04147_domain_1_RRM_1_idx_38_115_1_of_1`.
 17. `from_domain_mapper` : Flag which is always set to True defining this domain as from DomainMapper. The main reason to include this as an attribute is it enables SHEPHARD analysis to filter DomainMapper domains using the following pattern
 
-		if domain.attribute('from_domain_mapper',safe=False) is 'True':
+		if domain.attribute('from_domain_mapper', safe=False) == 'True':
 		    # do something
 
 ## Precomputed domains

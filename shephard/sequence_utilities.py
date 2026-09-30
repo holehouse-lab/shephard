@@ -8,6 +8,10 @@ Contact: (g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from . import general_utilities
+from .exceptions import UtilitiesException
+
+
 def inside_region(boundary_start, boundary_end, position):
     """
     Given a position, does the position fall inside the defined region, inclusive
@@ -64,6 +68,36 @@ def update_to_realworld(vals, use_realworld_numbering=True):
 
 
 def get_bounding_sites(position, offset, maxlen):
+    """
+    Given a position, returns the start and end positions of a window of
+    +/- offset residues around it, truncated so the window never extends
+    beyond the sequence (i.e. outside 1 to maxlen).
+
+    Parameters
+    ------------
+    position : int
+        Position at the center of the window (assumed to be valid).
+
+    offset : int
+        Number of residues either side of the position. Must be a
+        non-negative integer.
+
+    maxlen : int
+        Length of the sequence.
+
+    Returns
+    -------
+    tuple of int
+        (start, end) positions of the window, both inclusive.
+
+    """
+
+    # a negative offset would invert the window (start > end) and silently
+    # return empty regions, so we catch this here
+    offset = general_utilities.cast_position(offset, UtilitiesException, name='offset')
+    if offset < 0:
+        raise UtilitiesException(f'offset must be a non-negative integer, but got [{offset}]')
+
     # compute start/end of context according to the offset
     p1 = max(1, position - offset)
     p2 = min(maxlen, position + offset)

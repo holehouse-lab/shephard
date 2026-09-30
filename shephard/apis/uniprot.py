@@ -2,15 +2,19 @@
 uniprot.py
 
 From the SHEPHARD package
-Sequence-based Hierachical and Extendable Platform for High-throughput Analysis of Region of Disorder
+Sequence-based Hierarchical and Extendable Platform for High-throughput Analysis of Region of Disorder
 Ginell & Holehouse, 2020-2022
 
 Handles all I/O associated with uniprot-derived files.
 
 """
 
+import functools
+import http.client
 import json
+import math
 import re
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -52,9 +56,15 @@ def uniprot_accession_from_line(line):
 
     """
     try:
-        return line.split('|')[1].strip()
+        accession = line.split('|')[1].strip()
     except (IndexError, AttributeError):
         raise UtilitiesException(f'Unable to parse string [{line}] to identify uniprot ID')
+
+    # e.g. 'sp||NAME' would otherwise give an empty unique_ID
+    if len(accession) == 0:
+        raise UtilitiesException(f'Unable to parse string [{line}] to identify uniprot ID (the accession field is empty)')
+
+    return accession
 
         
         
@@ -112,11 +122,19 @@ def uniprot_fasta_to_proteome(filename,
             * ``convert`` - invalid residues are converted to valid residues                            
 
             * ``convert-ignore`` - invalid sequences are converted to valid sequences and any remaining invalid residues are ignored.
+
+            * ``convert-remove`` - invalid sequences are converted to valid sequences and any that still contain invalid residues are removed.
     
     Returns 
     --------
     Proteome
         Returns an initialized Proteome object 
+
+    Raises
+    --------
+    APIException
+        If the file cannot be read as a FASTA file, or if any header does 
+        not follow the UniProt format (so no accession can be extracted).
     
     """
     
@@ -152,17 +170,28 @@ def uniprot_proteome_to_fasta(filename, proteome):
         No return variable but wll write to file 
     """
 
+    from shephard.interfaces import interface_tools
+    interface_tools.check_proteome(proteome, 'uniprot_proteome_to_fasta (uniprot)')
+    interface_tools.check_output_file(filename, 'uniprot_proteome_to_fasta (uniprot)', exception=APIException)
+
     out_dict = {}
     for p in proteome:
 
-        header = p.name
+        # a newline in the header would split it across lines
+        header = str(p.name).replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ')
 
         if header in out_dict:
             raise UtilitiesException(f'Duplicate name entries found in Proteome ({header}). Should not happen for UniProt headers')
+
+        if len(p.sequence) == 0:
+            raise APIException(f'uniprot_proteome_to_fasta: protein [{p.unique_ID}] has an empty sequence, which cannot be written to a FASTA file')
         
         out_dict[header] = p.sequence
 
-    protfasta.write_fasta(out_dict, filename, linelength=80)
+    try:
+        protfasta.write_fasta(out_dict, filename, linelength=80)
+    except (protfasta.ProtfastaException, OSError) as e:
+        raise APIException(f'uniprot_proteome_to_fasta: unable to write the FASTA file [{filename}]:\n{e}') from e
 
 
 ## ###########################################################################
@@ -192,9 +221,13 @@ DEFAULT_ANNOTATION_PREFIX = 'uniprot_'
 # optional isoform suffix (e.g. P04637-2)
 _ACCESSION_PATTERN = re.compile(r'^([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2})(-[0-9]+)?$')
 
-# HTTP status codes where retrying makes sense (rate limiting and transient
-# server-side failures)
-_RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
+# HTTP status codes where retrying makes sense (request timeout, rate 
+# limiting, and transient server-side failures)
+_RETRY_STATUS_CODES = (408, 429, 500, 502, 503, 504)
+
+# longest we will ever wait between retries (in seconds), even if the server
+# asks for longer via a Retry-After header
+MAX_RETRY_DELAY = 120
 
 
 ##
@@ -312,8 +345,10 @@ def _http_get_json(url, timeout=30, n_retries=3, _sleep=time.sleep):
     This is the ONLY place in SHEPHARD where a network request is made, which
     means it is also the single seam that tests monkeypatch to run offline.
 
-    Transient failures (rate limiting, 5xx responses, network errors) are
-    retried with exponential backoff. Anything else raises immediately.
+    Transient failures (rate limiting, 5xx responses, timeouts, dropped or
+    reset connections and other network errors) are retried with 
+    exponential backoff. Anything else raises immediately. Every failure is
+    reported as an APIException.
 
     Parameters
     ----------------
@@ -344,8 +379,8 @@ def _http_get_json(url, timeout=30, n_retries=3, _sleep=time.sleep):
 
     """
 
-    if n_retries < 0:
-        raise APIException(f'n_retries must be 0 or greater (got {n_retries})')
+    if isinstance(n_retries, bool) or not isinstance(n_retries, int) or n_retries < 0:
+        raise APIException(f'n_retries must be an integer 0 or greater (got {n_retries!r})')
 
     # build a user agent that identifies SHEPHARD - UniProt ask for this so they
     # can contact us if we are misbehaving
@@ -357,40 +392,68 @@ def _http_get_json(url, timeout=30, n_retries=3, _sleep=time.sleep):
 
     headers = {'Accept': 'application/json', 'User-Agent': user_agent}
 
+    # a malformed URL (e.g. a base_url with no scheme) raises a ValueError
+    try:
+        request = urllib.request.Request(url, headers=headers)
+    except ValueError as e:
+        raise APIException(f'Invalid UniProt URL [{url}] ({e})') from e
+
     attempt = 0
     while True:
 
         try:
-            request = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(request, timeout=timeout) as fh:
-                raw = fh.read().decode('utf-8')
-
-            try:
-                return json.loads(raw)
-            except ValueError as e:
-                raise APIException(f'Could not decode the response from UniProt as JSON [{url}].\n\nError was: {e}')
+                raw = fh.read()
 
         except urllib.error.HTTPError as e:
 
             # transient server-side problems and rate limiting are worth retrying
             if e.code in _RETRY_STATUS_CODES and attempt < n_retries:
                 attempt = attempt + 1
-                _sleep(_retry_delay(e, attempt))
+                delay = _retry_delay(e, attempt)
+                e.close()
+                _sleep(delay)
                 continue
 
             # try and surface UniProt's own error message, which is usually
             # much more useful than the status code alone
             detail = _extract_error_message(e)
+            e.close()
             raise APIException(f'UniProt request failed with HTTP status {e.code} [{url}].\n\n{detail}')
 
         except urllib.error.URLError as e:
+
+            # a certificate problem will not fix itself, so retrying just wastes
+            # time (and 'Is this machine online?' would be misleading)
+            if isinstance(e.reason, ssl.SSLCertVerificationError):
+                raise APIException(f'Could not verify the SSL certificate for UniProt [{url}] ({e.reason}). This is usually a problem with the certificates available to your Python installation (e.g. on macOS try running "Install Certificates.command" from your Python folder).') from e
 
             if attempt < n_retries:
                 attempt = attempt + 1
                 _sleep(_retry_delay(None, attempt))
                 continue
 
-            raise APIException(f'Could not reach UniProt [{url}].\n\nError was: {e.reason}\n\nIs this machine online?')
+            raise APIException(f'Could not reach UniProt [{url}].\n\nError was: {e.reason}\n\nIs this machine online?') from e
+
+        # note urllib only wraps errors raised while SENDING the request in a
+        # URLError; a timeout while waiting for the response, a dropped or 
+        # reset connection, or a truncated body surface as the raw socket / 
+        # http.client error, which previously escaped with no retry at all
+        except (OSError, http.client.HTTPException) as e:
+
+            if attempt < n_retries:
+                attempt = attempt + 1
+                _sleep(_retry_delay(None, attempt))
+                continue
+
+            raise APIException(f'The connection to UniProt failed [{url}].\n\nError was: {type(e).__name__}: {e}\n\nIs this machine online? For large requests you may also want to increase the timeout.') from e
+
+        # note the decode sits inside the try, since a UnicodeDecodeError is 
+        # also a ValueError
+        try:
+            return json.loads(raw.decode('utf-8'))
+        except ValueError as e:
+            raise APIException(f'Could not decode the response from UniProt as JSON [{url}].\n\nError was: {e}') from e
 
 
 ## ------------------------------------------------------------------------
@@ -400,8 +463,9 @@ def _retry_delay(error, attempt):
     INTERNAL FUNCTION (not for public API use)
 
     Function that computes how long to wait before retrying a failed request.
-    If the server sent a Retry-After header we respect it, otherwise we back
-    off exponentially (1s, 2s, 4s, ...).
+    If the server sent a (valid) Retry-After header we respect it, otherwise 
+    we back off exponentially (1s, 2s, 4s, ...). The delay is never negative
+    and never longer than MAX_RETRY_DELAY seconds.
 
     Parameters
     ----------------
@@ -422,11 +486,16 @@ def _retry_delay(error, attempt):
         try:
             retry_after = error.headers.get('Retry-After')
             if retry_after is not None:
-                return float(retry_after)
+                delay = float(retry_after)
+
+                # guard against nonsense values - a negative or NaN delay 
+                # makes time.sleep() raise, and 'inf' overflows
+                if math.isfinite(delay):
+                    return min(max(delay, 0.0), float(MAX_RETRY_DELAY))
         except (AttributeError, TypeError, ValueError):
             pass
 
-    return float(2**(attempt - 1))
+    return float(min(2**(attempt - 1), MAX_RETRY_DELAY))
 
 
 ## ------------------------------------------------------------------------
@@ -457,9 +526,15 @@ def _extract_error_message(error):
 
     try:
         parsed = json.loads(body)
-        messages = parsed.get('messages')
-        if messages:
-            return 'UniProt says: ' + '; '.join([str(m) for m in messages])
+
+        # note we check the types, since this runs inside an exception handler
+        # and must never raise itself
+        if isinstance(parsed, dict):
+            messages = parsed.get('messages')
+            if isinstance(messages, str) and messages:
+                return f'UniProt says: {messages}'
+            if isinstance(messages, list) and messages:
+                return 'UniProt says: ' + '; '.join([str(m) for m in messages])
     except ValueError:
         pass
 
@@ -552,13 +627,18 @@ def _fetch_uniprot_records(accessions,
     ----------------
     dict
         Returns a dictionary that maps accession to the UniProt record. Note
-        records are also indexed under any secondary accessions they carry,
-        so a query using an obsolete accession still resolves.
+        that UniProt only returns records for current, primary accessions (or
+        isoform accessions such as P04637-2); a secondary (merged), obsolete
+        or deleted accession simply has no record. If a record does carry
+        secondary accessions it is also indexed under those.
 
     """
 
-    if chunk_size < 1:
-        raise APIException(f'chunk_size must be 1 or greater (got {chunk_size})')
+    if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size < 1:
+        raise APIException(f'chunk_size must be an integer 1 or greater (got {chunk_size!r})')
+
+    # avoid a double slash if base_url was given with a trailing one
+    base_url = str(base_url).rstrip('/')
 
     # collapse duplicates but keep the order stable so behaviour is predictable
     unique_accessions = list(dict.fromkeys(accessions))
@@ -579,19 +659,30 @@ def _fetch_uniprot_records(accessions,
         if not isinstance(response, dict):
             raise APIException(f'Unexpected response from UniProt - expected a JSON object but got {type(response)}')
 
-        for record in response.get('results', []):
+        # note 'or []' rather than a .get() default, since the key can be 
+        # present with a null value
+        results = response.get('results') or []
+        if not isinstance(results, list):
+            raise APIException(f'Unexpected response from UniProt - expected a list of results but got {type(results)}')
+
+        for record in results:
+
+            if not isinstance(record, dict):
+                continue
 
             primary = record.get('primaryAccession')
-            if primary is None:
+            if not isinstance(primary, str):
                 continue
 
             records[primary] = record
 
             # index under secondary accessions too, but never let a secondary
             # accession displace a primary one
-            for secondary in record.get('secondaryAccessions', []):
-                if secondary not in records:
-                    records[secondary] = record
+            secondaries = record.get('secondaryAccessions') or []
+            if isinstance(secondaries, list):
+                for secondary in secondaries:
+                    if isinstance(secondary, str) and secondary not in records:
+                        records[secondary] = record
 
     return records
 
@@ -605,9 +696,11 @@ def _feature_positions(feature):
     Function that extracts the start and end positions from a UniProt feature.
 
     Note that UniProt positions can be unknown (a null value) or fuzzy (a
-    modifier of 'OUTSIDE' or 'UNKNOWN'). We take the position at face value
-    when it is present and return None when it is not, which lets the caller
-    skip annotations that cannot be placed on a sequence.
+    modifier of 'OUTSIDE', 'UNSURE' or 'UNKNOWN'). We take the position at 
+    face value when it is present (recording any non-exact modifier as an 
+    attribute, see _feature_attributes()) and return None when it is not, 
+    which lets the caller skip annotations that cannot be placed on a 
+    sequence.
 
     Parameters
     ----------------
@@ -691,9 +784,11 @@ def _format_evidence(feature):
         if not isinstance(evidence, dict):
             continue
 
-        code = str(evidence.get('evidenceCode', '')).strip()
-        source = str(evidence.get('source', '')).strip()
-        identifier = str(evidence.get('id', '')).strip()
+        # note 'or' rather than a .get() default, so a JSON null does not
+        # become the string 'None'
+        code = str(evidence.get('evidenceCode') or '').strip()
+        source = str(evidence.get('source') or '').strip()
+        identifier = str(evidence.get('id') or '').strip()
 
         if source and identifier:
             formatted.append(f'{code}|{source}:{identifier}')
@@ -735,8 +830,8 @@ def _format_cross_references(feature):
         if not isinstance(reference, dict):
             continue
 
-        database = str(reference.get('database', '')).strip()
-        identifier = str(reference.get('id', '')).strip()
+        database = str(reference.get('database') or '').strip()
+        identifier = str(reference.get('id') or '').strip()
 
         if database and identifier:
             formatted.append(f'{database}:{identifier}')
@@ -753,6 +848,13 @@ def _feature_attributes(feature, accession, extra=None):
     Function that builds the SHEPHARD attribute dictionary attached to every
     annotation this module creates. Every value is a string so that
     annotations round-trip cleanly through SHEPHARD files.
+
+    As well as the feature type, description, evidence and cross-references,
+    this records the bound ligand for binding sites ('ligand', 'ligand_id'),
+    the original and alternative residues for natural variants and 
+    mutagenesis features ('original_sequence', 'alternative_sequence'), and
+    any non-exact position modifier ('start_modifier', 'end_modifier', e.g.
+    'UNSURE' or 'OUTSIDE').
 
     Parameters
     ----------------
@@ -772,10 +874,41 @@ def _feature_attributes(feature, accession, extra=None):
 
     """
 
+    # note 'or' rather than a .get() default, so a JSON null does not become
+    # the string 'None'
     attributes = {'source': 'uniprot',
                   'uniprot_accession': str(accession),
-                  'uniprot_feature_type': str(feature.get('type', '')),
-                  'description': str(feature.get('description', ''))}
+                  'uniprot_feature_type': str(feature.get('type') or ''),
+                  'description': str(feature.get('description') or '')}
+
+    # binding sites carry their ligand in a dedicated block (the description
+    # is usually empty)
+    ligand = feature.get('ligand')
+    if isinstance(ligand, dict):
+        if ligand.get('name'):
+            attributes['ligand'] = str(ligand['name'])
+        if ligand.get('id'):
+            attributes['ligand_id'] = str(ligand['id'])
+
+    # natural variants and mutagenesis features carry the substitution itself
+    # in a dedicated block
+    alternative = feature.get('alternativeSequence')
+    if isinstance(alternative, dict):
+        if alternative.get('originalSequence'):
+            attributes['original_sequence'] = str(alternative['originalSequence'])
+        alternatives = alternative.get('alternativeSequences')
+        if isinstance(alternatives, list) and len(alternatives) > 0:
+            attributes['alternative_sequence'] = ','.join([str(a) for a in alternatives])
+
+    # record fuzzy positions, so e.g. '?12' is distinguishable from an exact 12
+    location = feature.get('location')
+    if isinstance(location, dict):
+        for (end_name, attribute_name) in (('start', 'start_modifier'), ('end', 'end_modifier')):
+            block = location.get(end_name)
+            if isinstance(block, dict):
+                modifier = block.get('modifier')
+                if modifier and modifier != 'EXACT':
+                    attributes[attribute_name] = str(modifier)
 
     evidence = _format_evidence(feature)
     if evidence:
@@ -915,7 +1048,11 @@ def _pdb_structure_regions(record):
 
     regions = []
 
-    for cross_reference in record.get('uniProtKBCrossReferences', []):
+    cross_references = record.get('uniProtKBCrossReferences') or []
+    if not isinstance(cross_references, list):
+        return regions
+
+    for cross_reference in cross_references:
 
         if not isinstance(cross_reference, dict):
             continue
@@ -923,16 +1060,20 @@ def _pdb_structure_regions(record):
         if cross_reference.get('database') != 'PDB':
             continue
 
-        pdb_id = str(cross_reference.get('id', ''))
+        pdb_id = str(cross_reference.get('id') or '')
 
         # flatten the property list into something we can index into
         properties = {}
-        for entry in cross_reference.get('properties', []):
+        property_list = cross_reference.get('properties') or []
+        if not isinstance(property_list, list):
+            property_list = []
+
+        for entry in property_list:
             if isinstance(entry, dict) and 'key' in entry:
                 properties[entry['key']] = entry.get('value', '')
 
-        method = str(properties.get('Method', ''))
-        resolution = str(properties.get('Resolution', ''))
+        method = str(properties.get('Method') or '')
+        resolution = str(properties.get('Resolution') or '')
 
         for (chains, start, end) in _parse_pdb_chain_ranges(properties.get('Chains', '')):
 
@@ -947,6 +1088,32 @@ def _pdb_structure_regions(record):
                                            'chains': chains}})
 
     return regions
+
+
+## ------------------------------------------------------------------------
+##
+def _record_features(record):
+    """
+    INTERNAL FUNCTION (not for public API use)
+
+    Function that returns the list of features in a UniProt record, coping
+    with a missing or null 'features' entry.
+
+    Parameters
+    ----------------
+    record : dict
+        A UniProt record.
+
+    Returns
+    ----------------
+    list
+        The record's features (possibly empty).
+
+    """
+    features = record.get('features') or []
+    if not isinstance(features, list):
+        return []
+    return features
 
 
 ## ------------------------------------------------------------------------
@@ -982,7 +1149,7 @@ def _collect_features(record, annotation_groups):
             type_to_mode[feature_type] = definition['mode']
 
     collected = []
-    for feature in record.get('features', []):
+    for feature in _record_features(record):
 
         if not isinstance(feature, dict):
             continue
@@ -992,6 +1159,321 @@ def _collect_features(record, annotation_groups):
             collected.append((feature, type_to_mode[feature_type]))
 
     return collected
+
+
+## ------------------------------------------------------------------------
+##
+def _add_site_pair(protein, start, end, site_type, attributes_start, attributes_end):
+    """
+    INTERNAL FUNCTION (not for public API use)
+
+    Adds the two Sites that represent a disulfide bond or cross-link between
+    two residues.
+
+    Parameters
+    ----------------
+    protein : shephard.protein.Protein
+        The Protein to annotate.
+
+    start, end : int
+        Positions of the two bonded residues.
+
+    site_type : str
+        Site type used for both Sites.
+
+    attributes_start, attributes_end : dict
+        Attributes for the Sites at start and end respectively.
+
+    Returns
+    ----------------
+    None
+
+    """
+    protein.add_site(start, site_type, attributes=attributes_start)
+    protein.add_site(end, site_type, attributes=attributes_end)
+
+
+## ------------------------------------------------------------------------
+##
+def _plan_protein_annotations(protein,
+                              record,
+                              annotation_groups,
+                              include_structures,
+                              secondary_structure_track,
+                              structure_coverage_track,
+                              prefix,
+                              autoname):
+    """
+    INTERNAL FUNCTION (not for public API use)
+
+    Function that works out every annotation a UniProt record would add to a
+    Protein, WITHOUT adding anything. Every problem that can be detected up
+    front (a feature with no usable position, a feature that falls outside
+    the protein, a clash with an existing Domain or Track) is collected
+    rather than raised.
+
+    Separating planning from applying is what makes safe=True atomic: the
+    callers plan every protein first, and only if nothing went wrong do they
+    apply the plans. Previously annotations were added as they were 
+    processed, so a problem part-way through left some proteins (and some 
+    features within a protein) annotated, and re-running - as the error 
+    message suggested - duplicated them.
+
+    Parameters
+    ----------------
+    protein : shephard.protein.Protein
+        The Protein to annotate.
+
+    record : dict
+        The UniProt record for this Protein.
+
+    annotation_groups : list of str
+        Names of the requested annotation groups.
+
+    include_structures : bool
+        Whether to add Domains for regions with an experimental structure.
+
+    secondary_structure_track : bool
+        Whether to add a symbols Track of secondary structure.
+
+    structure_coverage_track : bool
+        Whether to add a values Track of experimental structure coverage.
+
+    prefix : str
+        Prefix applied to every generated domain_type, site_type and Track
+        name.
+
+    autoname : bool
+        Passed to Protein.add_domain(). If False, a feature that would give
+        a Domain with the same type and coordinates as an existing (or 
+        earlier planned) Domain is reported as a problem.
+
+    Returns
+    ----------------
+    tuple
+        (plan, problems), where plan is a list of (kind, count, function)
+        tuples - kind is 'domains', 'sites' or 'tracks', count the number of
+        annotations the function adds, and function a zero-argument callable
+        that adds them - and problems is a list of messages describing 
+        annotations that cannot be added.
+
+    """
+
+    plan = []
+    problems = []
+
+    accession = record.get('primaryAccession', protein.unique_ID)
+    protein_length = len(protein)
+
+    def _in_range(position):
+        return 1 <= position <= protein_length
+
+    # domain names that are already taken, used to detect clashes when
+    # autoname is off (with autoname on a clash simply gets a new name)
+    used_domain_names = set(protein.domain_names)
+
+    def _plan_domain(start, end, domain_type, attributes, label):
+        if not autoname:
+            name = f'{domain_type}_{start}_{end}'
+            if name in used_domain_names:
+                problems.append(f'Could not add {label} on {accession} at {start}-{end} because a [{domain_type}] domain already exists at exactly this position (use autoname=True to keep both)')
+                return
+            used_domain_names.add(name)
+
+        plan.append(('domains', 1, functools.partial(protein.add_domain, start, end, domain_type,
+                                                     attributes=attributes, safe=True, autoname=autoname)))
+
+    ## ---- features -------------------------------------------------------
+    for (feature, mode) in _collect_features(record, annotation_groups):
+
+        feature_type = feature.get('type')
+        positions = _feature_positions(feature)
+
+        if positions is None:
+            problems.append(f'Could not place a [{feature_type}] feature on {accession} because UniProt does not give it a usable position')
+            continue
+
+        (start, end) = positions
+
+        if not _in_range(start) or not _in_range(end):
+            problems.append(f'Could not place a [{feature_type}] feature on {accession} at {start}-{end} because it falls outside the protein (length {protein_length}). This usually means the local sequence and the UniProt sequence differ')
+            continue
+
+        # UniProt can give a feature's position on a different sequence (e.g.
+        # another isoform); applying those coordinates to this sequence would
+        # silently put the annotation in the wrong place
+        location_sequence = (feature.get('location') or {}).get('sequence')
+        if location_sequence and location_sequence != accession:
+            problems.append(f'Could not place a [{feature_type}] feature on {accession} at {start}-{end} because UniProt gives its position on a different sequence ({location_sequence})')
+            continue
+
+        # disulfide bonds and cross-links record two bonded residues rather
+        # than the ends of a region, so each partner becomes its own Site
+        if mode == 'paired':
+
+            site_type = _annotation_name(feature_type, prefix)
+
+            if start == end:
+                plan.append(('sites', 1, functools.partial(protein.add_site, start, site_type,
+                                                           attributes=_feature_attributes(feature, accession))))
+            else:
+                plan.append(('sites', 2, functools.partial(_add_site_pair, protein, start, end, site_type,
+                                                           _feature_attributes(feature, accession, extra={'partner_position': end}),
+                                                           _feature_attributes(feature, accession, extra={'partner_position': start}))))
+
+        # a single-residue feature becomes a Site, anything longer a Domain
+        elif mode == 'auto' and start == end:
+            plan.append(('sites', 1, functools.partial(protein.add_site, start, _annotation_name(feature_type, prefix),
+                                                       attributes=_feature_attributes(feature, accession))))
+
+        else:
+            _plan_domain(start, end, _annotation_name(feature_type, prefix),
+                         _feature_attributes(feature, accession),
+                         f'a [{feature_type}] annotation')
+
+    ## ---- regions covered by an experimental structure --------------------
+    structure_regions = []
+    if include_structures or structure_coverage_track:
+        structure_regions = _pdb_structure_regions(record)
+
+    if include_structures:
+
+        domain_type = f'{prefix}experimental_structure'
+
+        for region in structure_regions:
+
+            start = region['start']
+            end = region['end']
+            pdb_id = region['attributes']['pdb_id']
+
+            if not _in_range(start) or not _in_range(end):
+                problems.append(f"Could not place experimental structure {pdb_id} on {accession} at {start}-{end} because it falls outside the protein (length {protein_length})")
+                continue
+
+            _plan_domain(start, end, domain_type, dict(region['attributes']), f'experimental structure {pdb_id}')
+
+    ## ---- secondary structure track ---------------------------------------
+    if secondary_structure_track:
+
+        track_name = f'{prefix}secondary_structure'
+
+        if track_name in protein.track_names:
+            problems.append(f'Could not add the secondary structure track on {accession} because the protein already has a Track named [{track_name}]')
+
+        else:
+            symbols = [_SECONDARY_STRUCTURE_BLANK]*protein_length
+
+            for feature in _record_features(record):
+
+                if not isinstance(feature, dict):
+                    continue
+
+                symbol = _SECONDARY_STRUCTURE_SYMBOLS.get(feature.get('type'))
+                if symbol is None:
+                    continue
+
+                positions = _feature_positions(feature)
+                if positions is None:
+                    problems.append(f"Could not place a [{feature.get('type')}] feature in the secondary structure track on {accession} because UniProt does not give it a usable position")
+                    continue
+
+                (start, end) = positions
+                if not _in_range(start) or not _in_range(end):
+                    problems.append(f"Could not place a [{feature.get('type')}] feature in the secondary structure track on {accession} at {start}-{end} because it falls outside the protein (length {protein_length}). This usually means the local sequence and the UniProt sequence differ")
+                    continue
+
+                for position in range(start, end + 1):
+                    symbols[position - 1] = symbol
+
+            plan.append(('tracks', 1, functools.partial(protein.add_track, track_name, symbols=symbols, safe=True)))
+
+    ## ---- experimental structure coverage track ---------------------------
+    if structure_coverage_track:
+
+        track_name = f'{prefix}structure_coverage'
+
+        if track_name in protein.track_names:
+            problems.append(f'Could not add the structure coverage track on {accession} because the protein already has a Track named [{track_name}]')
+
+        else:
+            values = [0.0]*protein_length
+
+            # note structures that run off the end of the local sequence are
+            # clamped rather than skipped, so the track is always the right
+            # length
+            for region in structure_regions:
+
+                start = max(1, region['start'])
+                end = min(protein_length, region['end'])
+
+                for position in range(start, end + 1):
+                    values[position - 1] = 1.0
+
+            plan.append(('tracks', 1, functools.partial(protein.add_track, track_name, values=values, safe=True)))
+
+    return (plan, problems)
+
+
+## ------------------------------------------------------------------------
+##
+def _apply_annotation_plan(accession, plan, problems, safe, verbose):
+    """
+    INTERNAL FUNCTION (not for public API use)
+
+    Function that applies a plan built by _plan_protein_annotations().
+
+    Parameters
+    ----------------
+    accession : str
+        The UniProt accession (used in messages).
+
+    plan : list of tuple
+        The plan returned by _plan_protein_annotations().
+
+    problems : list of str
+        The problems returned by _plan_protein_annotations(). If safe is 
+        True and this is not empty, an exception is raised before anything
+        is added; if safe is False each is counted as skipped (and printed
+        if verbose is True).
+
+    safe : bool
+        Whether problems raise an exception.
+
+    verbose : bool
+        Whether to print warnings about skipped annotations.
+
+    Returns
+    ----------------
+    dict
+        Returns a summary dictionary with the counts of added 'domains',
+        'sites' and 'tracks', and of 'skipped' annotations.
+
+    """
+
+    if safe and len(problems) > 0:
+        raise APIException(problems[0])
+
+    summary = {'domains': 0, 'sites': 0, 'tracks': 0, 'skipped': len(problems)}
+
+    if verbose:
+        for message in problems:
+            shephard_exceptions.print_warning(f'Skipping: {message}')
+
+    for (kind, count, add_function) in plan:
+        try:
+            add_function()
+            summary[kind] = summary[kind] + count
+
+        except ShephardException as e:
+            message = f'Could not add a UniProt annotation on {accession}: {e}'
+            if safe:
+                raise APIException(message) from e
+
+            summary['skipped'] = summary['skipped'] + 1
+            if verbose:
+                shephard_exceptions.print_warning(f'Skipping: {message}')
+
+    return summary
 
 
 ## ------------------------------------------------------------------------
@@ -1013,6 +1495,10 @@ def _annotate_protein_from_record(protein,
     the shared engine behind both annotate_protein_with_uniprot() and
     annotate_proteome_with_uniprot(), which is what guarantees that annotating
     one protein and annotating a whole proteome give identical results.
+
+    The annotations are planned first and only applied if (when safe is 
+    True) nothing went wrong, so a failure never leaves the Protein 
+    partially annotated.
 
     Parameters
     ----------------
@@ -1040,8 +1526,9 @@ def _annotate_protein_from_record(protein,
 
     safe : bool
         If True, problems (out-of-range annotations, clashes with existing
-        annotations) raise an exception. If False they are skipped, with a
-        warning printed when verbose is True.
+        annotations) raise an exception before anything is added. If False 
+        they are skipped, with a warning printed when verbose is True. Note
+        that existing annotations are never over-written.
 
     autoname : bool
         Passed to Protein.add_domain(). Should normally be left True, since
@@ -1059,152 +1546,18 @@ def _annotate_protein_from_record(protein,
 
     """
 
-    summary = {'domains': 0, 'sites': 0, 'tracks': 0, 'skipped': 0}
-
     accession = record.get('primaryAccession', protein.unique_ID)
-    protein_length = len(protein)
 
-    def _in_range(position):
-        return 1 <= position <= protein_length
+    (plan, problems) = _plan_protein_annotations(protein,
+                                                 record,
+                                                 annotation_groups,
+                                                 include_structures,
+                                                 secondary_structure_track,
+                                                 structure_coverage_track,
+                                                 prefix,
+                                                 autoname)
 
-    def _handle_problem(message):
-        """
-        Deals with an annotation we cannot add - either by raising or by
-        warning and moving on.
-        """
-        summary['skipped'] = summary['skipped'] + 1
-        if safe:
-            raise APIException(message)
-        if verbose:
-            shephard_exceptions.print_warning(message)
-
-    ## ---- features -------------------------------------------------------
-    for (feature, mode) in _collect_features(record, annotation_groups):
-
-        feature_type = feature.get('type')
-        positions = _feature_positions(feature)
-
-        if positions is None:
-            _handle_problem(f'Skipping a [{feature_type}] feature on {accession} because UniProt does not give it a usable position')
-            continue
-
-        (start, end) = positions
-
-        if not _in_range(start) or not _in_range(end):
-            _handle_problem(f'Skipping a [{feature_type}] feature on {accession} at {start}-{end} because it falls outside the protein (length {protein_length}). This usually means the local sequence and the UniProt sequence differ')
-            continue
-
-        try:
-            # disulfide bonds and cross-links record two bonded residues rather
-            # than the ends of a region, so each partner becomes its own Site
-            if mode == 'paired':
-
-                site_type = _annotation_name(feature_type, prefix)
-
-                if start == end:
-                    protein.add_site(start, site_type, attributes=_feature_attributes(feature, accession))
-                    summary['sites'] = summary['sites'] + 1
-                else:
-                    protein.add_site(start, site_type, attributes=_feature_attributes(feature, accession, extra={'partner_position': end}))
-                    protein.add_site(end, site_type, attributes=_feature_attributes(feature, accession, extra={'partner_position': start}))
-                    summary['sites'] = summary['sites'] + 2
-
-            # a single-residue feature becomes a Site, anything longer a Domain
-            elif mode == 'auto' and start == end:
-
-                protein.add_site(start, _annotation_name(feature_type, prefix), attributes=_feature_attributes(feature, accession))
-                summary['sites'] = summary['sites'] + 1
-
-            else:
-
-                protein.add_domain(start, end, _annotation_name(feature_type, prefix),
-                                   attributes=_feature_attributes(feature, accession),
-                                   safe=safe,
-                                   autoname=autoname)
-                summary['domains'] = summary['domains'] + 1
-
-        except ShephardException as e:
-            _handle_problem(f'Could not add a [{feature_type}] annotation on {accession} at {start}-{end}: {e}')
-
-    ## ---- regions covered by an experimental structure --------------------
-    structure_regions = []
-    if include_structures or structure_coverage_track:
-        structure_regions = _pdb_structure_regions(record)
-
-    if include_structures:
-
-        domain_type = f'{prefix}experimental_structure'
-
-        for region in structure_regions:
-
-            start = region['start']
-            end = region['end']
-
-            if not _in_range(start) or not _in_range(end):
-                _handle_problem(f"Skipping experimental structure {region['attributes']['pdb_id']} on {accession} at {start}-{end} because it falls outside the protein (length {protein_length})")
-                continue
-
-            try:
-                protein.add_domain(start, end, domain_type,
-                                   attributes=dict(region['attributes']),
-                                   safe=safe,
-                                   autoname=autoname)
-                summary['domains'] = summary['domains'] + 1
-
-            except ShephardException as e:
-                _handle_problem(f"Could not add experimental structure {region['attributes']['pdb_id']} on {accession}: {e}")
-
-    ## ---- secondary structure track ---------------------------------------
-    if secondary_structure_track:
-
-        symbols = [_SECONDARY_STRUCTURE_BLANK]*protein_length
-
-        for feature in record.get('features', []):
-
-            if not isinstance(feature, dict):
-                continue
-
-            symbol = _SECONDARY_STRUCTURE_SYMBOLS.get(feature.get('type'))
-            if symbol is None:
-                continue
-
-            positions = _feature_positions(feature)
-            if positions is None:
-                continue
-
-            (start, end) = positions
-            if not _in_range(start) or not _in_range(end):
-                continue
-
-            for position in range(start, end + 1):
-                symbols[position - 1] = symbol
-
-        try:
-            protein.add_track(f'{prefix}secondary_structure', symbols=symbols, safe=safe)
-            summary['tracks'] = summary['tracks'] + 1
-        except ShephardException as e:
-            _handle_problem(f'Could not add the secondary structure track on {accession}: {e}')
-
-    ## ---- experimental structure coverage track ---------------------------
-    if structure_coverage_track:
-
-        values = [0.0]*protein_length
-
-        for region in structure_regions:
-
-            start = max(1, region['start'])
-            end = min(protein_length, region['end'])
-
-            for position in range(start, end + 1):
-                values[position - 1] = 1.0
-
-        try:
-            protein.add_track(f'{prefix}structure_coverage', values=values, safe=safe)
-            summary['tracks'] = summary['tracks'] + 1
-        except ShephardException as e:
-            _handle_problem(f'Could not add the structure coverage track on {accession}: {e}')
-
-    return summary
+    return _apply_annotation_plan(accession, plan, problems, safe, verbose)
 
 
 ## ------------------------------------------------------------------------
@@ -1249,6 +1602,10 @@ def _check_sequence_matches(protein, record, safe, verbose):
     positions describe a different protein and the resulting annotations
     would be quietly wrong.
 
+    Note this is only called when sequence verification was requested, so a
+    record that comes back without a sequence (or an inactive record) is 
+    treated as a failure rather than a pass.
+
     Parameters
     ----------------
     protein : shephard.protein.Protein
@@ -1265,31 +1622,44 @@ def _check_sequence_matches(protein, record, safe, verbose):
 
     Returns
     ----------------
-    bool
-        Returns True if the sequences match (or if UniProt did not return a
-        sequence to compare against), else False.
+    None or str
+        Returns None if the sequences match, otherwise a short error key
+        ('sequence mismatch', 'no sequence returned' or 'inactive entry')
+        that is recorded in the summary dictionary.
 
     """
 
-    sequence_block = record.get('sequence')
-
-    # nothing to compare against - this happens if the caller turned off
-    # sequence verification and we therefore never requested the sequence
-    if not isinstance(sequence_block, dict):
-        return True
-
-    uniprot_sequence = sequence_block.get('value')
-    if uniprot_sequence is None:
-        return True
-
-    if protein.sequence == uniprot_sequence:
-        return True
-
     accession = record.get('primaryAccession', protein.unique_ID)
-    message = (f'The sequence for {protein.unique_ID} does not match the UniProt sequence for {accession} '
-               f'(local length {len(protein)}, UniProt length {len(uniprot_sequence)}). UniProt annotations are '
-               f'positional, so applying them to a different sequence would give incorrect annotations. Set '
-               f'verify_sequence=False to annotate anyway.')
+
+    # UniProt keeps a stub record for deleted and merged entries; these have
+    # no sequence or features, so annotating from them would silently add
+    # nothing
+    if record.get('entryType') == 'Inactive':
+        reason = record.get('inactiveReason') or {}
+        merged_into = reason.get('mergeDemergeTo') if isinstance(reason, dict) else None
+        message = f'The UniProt entry {accession} (protein {protein.unique_ID}) is inactive (deleted or merged)'
+        if merged_into:
+            message = message + f'; it was merged into {merged_into}'
+        error = 'inactive entry'
+
+    else:
+        sequence_block = record.get('sequence')
+        uniprot_sequence = sequence_block.get('value') if isinstance(sequence_block, dict) else None
+
+        if not isinstance(uniprot_sequence, str):
+            message = (f'UniProt did not return a sequence for {accession} (protein {protein.unique_ID}), so it '
+                       f'cannot be checked against the local sequence. Set verify_sequence=False to annotate anyway.')
+            error = 'no sequence returned'
+
+        elif protein.sequence == uniprot_sequence:
+            return None
+
+        else:
+            message = (f'The sequence for {protein.unique_ID} does not match the UniProt sequence for {accession} '
+                       f'(local length {len(protein)}, UniProt length {len(uniprot_sequence)}). UniProt annotations are '
+                       f'positional, so applying them to a different sequence would give incorrect annotations. Set '
+                       f'verify_sequence=False to annotate anyway.')
+            error = 'sequence mismatch'
 
     if safe:
         raise APIException(message)
@@ -1297,7 +1667,34 @@ def _check_sequence_matches(protein, record, safe, verbose):
     if verbose:
         shephard_exceptions.print_warning(message)
 
-    return False
+    return error
+
+
+## ------------------------------------------------------------------------
+##
+def _no_record_message(accession, unique_ID):
+    """
+    INTERNAL FUNCTION (not for public API use)
+
+    Builds the message used when UniProt returns no record for an accession.
+
+    Parameters
+    ----------------
+    accession : str
+        The accession that was requested.
+
+    unique_ID : str
+        The unique_ID of the protein it was requested for.
+
+    Returns
+    ----------------
+    str
+        The message.
+
+    """
+    return (f'UniProt returned no record for accession [{accession}] (protein {unique_ID}). This usually means the '
+            f'accession is obsolete, has been deleted, or is a secondary accession of another entry (UniProt only '
+            f'returns records for current primary accessions) - check the accession on uniprot.org')
 
 
 ## ------------------------------------------------------------------------
@@ -1481,13 +1878,20 @@ def annotate_proteome_with_uniprot(proteome,
     safe : bool (default = True)
         If True, any problem (an accession that is missing from UniProt, a
         sequence mismatch, an annotation that falls outside the protein, a
-        clash with an existing annotation) raises an exception. If False
-        these are skipped and reported in the returned summary.
+        clash with an existing annotation) raises an exception. Every 
+        protein is checked BEFORE anything is added, so when an exception 
+        is raised the Proteome is left exactly as it was. If False, problems
+        are skipped and reported in the returned summary, and if a request
+        for one batch of accessions fails the proteins in that batch are 
+        reported (with the error 'request failed') while the rest are still
+        annotated. Note that existing annotations are never over-written 
+        (with safe=False a clash is skipped).
 
     autoname : bool (default = True)
         Passed through to Protein.add_domain(). Recommended to leave True,
         since UniProt regularly reports several distinct features that share
-        the same coordinates.
+        the same coordinates. Note this also means that running this 
+        function twice on the same Proteome adds every Domain twice.
 
     verbose : bool (default = True)
         Whether to print warnings about skipped annotations.
@@ -1511,13 +1915,15 @@ def annotate_proteome_with_uniprot(proteome,
         Returns a summary dictionary keyed by unique_ID, where each value is
         a dictionary with the counts of 'domains', 'sites' and 'tracks' added
         and of 'skipped' annotations. Proteins that could not be annotated at
-        all appear with an 'error' key explaining why.
+        all appear with an 'error' key explaining why ('invalid accession',
+        'no record returned', 'sequence mismatch', 'no sequence returned',
+        'inactive entry' or 'request failed').
 
     Raises
     -----------------
     shephard.exceptions.APIException
-        Raised if the UniProt request fails, or - when safe is True - if any
-        protein cannot be annotated.
+        Raised if - when safe is True - the UniProt request fails or any 
+        protein cannot be annotated (in which case nothing is added).
 
     """
 
@@ -1556,12 +1962,22 @@ def annotate_proteome_with_uniprot(proteome,
     summary = {}
     accession_to_proteins = {}
 
+    if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size < 1:
+        raise APIException(f'chunk_size must be an integer 1 or greater (got {chunk_size!r})')
+
     for protein in proteome:
 
         if accession_from_protein is None:
             accession = protein.unique_ID
         else:
-            accession = accession_from_protein(protein)
+            # note we wrap the user's function, so a protein it cannot handle
+            # is reported like any other invalid accession
+            try:
+                accession = accession_from_protein(protein)
+            except Exception as e:
+                accession = None
+                if safe:
+                    raise APIException(f'accession_from_protein() failed for protein {protein.unique_ID} ({type(e).__name__}: {e})') from e
 
         if not is_valid_uniprot_accession(accession):
             message = f'[{accession}] (from protein {protein.unique_ID}) is not a validly-formatted UniProt accession'
@@ -1580,12 +1996,43 @@ def annotate_proteome_with_uniprot(proteome,
     if len(accession_to_proteins) == 0:
         return summary
 
-    records = _fetch_uniprot_records(list(accession_to_proteins.keys()),
-                                     fields,
-                                     base_url=base_url,
-                                     timeout=timeout,
-                                     n_retries=n_retries,
-                                     chunk_size=chunk_size)
+    accessions = list(accession_to_proteins.keys())
+    failed_accessions = set()
+
+    # with safe=True any failed request raises (before anything has been 
+    # added). With safe=False we request each batch separately, so one failed
+    # batch does not throw away the records we have already retrieved
+    if safe:
+        records = _fetch_uniprot_records(accessions,
+                                         fields,
+                                         base_url=base_url,
+                                         timeout=timeout,
+                                         n_retries=n_retries,
+                                         chunk_size=chunk_size)
+    else:
+        records = {}
+        for idx in range(0, len(accessions), chunk_size):
+            chunk = accessions[idx:idx + chunk_size]
+            try:
+                chunk_records = _fetch_uniprot_records(chunk,
+                                                       fields,
+                                                       base_url=base_url,
+                                                       timeout=timeout,
+                                                       n_retries=n_retries,
+                                                       chunk_size=chunk_size)
+            except APIException as e:
+                failed_accessions.update(chunk)
+                if verbose:
+                    shephard_exceptions.print_warning(f'The UniProt request for {len(chunk)} accession(s) failed, so these proteins were not annotated:\n{e}')
+                continue
+
+            for (k, v) in chunk_records.items():
+                records.setdefault(k, v)
+
+    ## Phase 1 - check every protein and plan every annotation BEFORE adding
+    ## anything, so with safe=True a problem anywhere leaves the Proteome
+    ## exactly as it was
+    planned = []
 
     for accession in accession_to_proteins:
 
@@ -1593,8 +2040,13 @@ def annotate_proteome_with_uniprot(proteome,
 
         for protein in accession_to_proteins[accession]:
 
+            if accession in failed_accessions:
+                summary[protein.unique_ID] = {'domains': 0, 'sites': 0, 'tracks': 0,
+                                              'skipped': 0, 'error': 'request failed'}
+                continue
+
             if record is None:
-                message = f'UniProt returned no record for accession [{accession}] (protein {protein.unique_ID})'
+                message = _no_record_message(accession, protein.unique_ID)
                 if safe:
                     raise APIException(message)
                 if verbose:
@@ -1603,22 +2055,30 @@ def annotate_proteome_with_uniprot(proteome,
                                               'skipped': 0, 'error': 'no record returned'}
                 continue
 
-            if verify_sequence and not _check_sequence_matches(protein, record, safe, verbose):
-                summary[protein.unique_ID] = {'domains': 0, 'sites': 0, 'tracks': 0,
-                                              'skipped': 0, 'error': 'sequence mismatch'}
-                continue
+            if verify_sequence:
+                error = _check_sequence_matches(protein, record, safe, verbose)
+                if error is not None:
+                    summary[protein.unique_ID] = {'domains': 0, 'sites': 0, 'tracks': 0,
+                                                  'skipped': 0, 'error': error}
+                    continue
 
-            summary[protein.unique_ID] = _annotate_protein_from_record(
-                protein,
-                record,
-                annotation_groups,
-                include_structures=experimental_structures,
-                secondary_structure_track=secondary_structure_track,
-                structure_coverage_track=structure_coverage_track,
-                prefix=prefix,
-                safe=safe,
-                autoname=autoname,
-                verbose=verbose)
+            (plan, problems) = _plan_protein_annotations(protein,
+                                                         record,
+                                                         annotation_groups,
+                                                         include_structures=experimental_structures,
+                                                         secondary_structure_track=secondary_structure_track,
+                                                         structure_coverage_track=structure_coverage_track,
+                                                         prefix=prefix,
+                                                         autoname=autoname)
+
+            if safe and len(problems) > 0:
+                raise APIException(f'{problems[0]}\n\nNothing has been added to the Proteome.')
+
+            planned.append((protein, record.get('primaryAccession', accession), plan, problems))
+
+    ## Phase 2 - apply the plans
+    for (protein, record_accession, plan, problems) in planned:
+        summary[protein.unique_ID] = _apply_annotation_plan(record_accession, plan, problems, safe, verbose)
 
     return summary
 
@@ -1790,11 +2250,15 @@ def annotate_protein_with_uniprot(protein,
         name.
 
     safe : bool (default = True)
-        If True, any problem raises an exception. If False, problems are
-        skipped and counted in the returned summary.
+        If True, any problem raises an exception, and nothing is added to 
+        the Protein. If False, problems are skipped and counted in the 
+        returned summary. Note that existing annotations are never 
+        over-written (with safe=False a clash is skipped).
 
     autoname : bool (default = True)
-        Passed through to Protein.add_domain().
+        Passed through to Protein.add_domain(). Note this also means that
+        running this function twice on the same Protein adds every Domain
+        twice.
 
     verbose : bool (default = True)
         Whether to print warnings about skipped annotations.
@@ -1813,7 +2277,9 @@ def annotate_protein_with_uniprot(protein,
     dict
         Returns a summary dictionary with the counts of 'domains', 'sites'
         and 'tracks' added, and of 'skipped' annotations. If the protein
-        could not be annotated the dictionary also carries an 'error' key.
+        could not be annotated the dictionary also carries an 'error' key
+        ('invalid accession', 'no record returned', 'sequence mismatch', 
+        'no sequence returned' or 'inactive entry').
 
     Raises
     -----------------
@@ -1875,7 +2341,7 @@ def annotate_protein_with_uniprot(protein,
     record = records.get(accession)
 
     if record is None:
-        message = f'UniProt returned no record for accession [{accession}]'
+        message = _no_record_message(accession, protein.unique_ID)
         if safe:
             raise APIException(message)
         if verbose:
@@ -1883,9 +2349,11 @@ def annotate_protein_with_uniprot(protein,
         return {'domains': 0, 'sites': 0, 'tracks': 0, 'skipped': 0,
                 'error': 'no record returned'}
 
-    if verify_sequence and not _check_sequence_matches(protein, record, safe, verbose):
-        return {'domains': 0, 'sites': 0, 'tracks': 0, 'skipped': 0,
-                'error': 'sequence mismatch'}
+    if verify_sequence:
+        error = _check_sequence_matches(protein, record, safe, verbose)
+        if error is not None:
+            return {'domains': 0, 'sites': 0, 'tracks': 0, 'skipped': 0,
+                    'error': error}
 
     return _annotate_protein_from_record(protein,
                                          record,

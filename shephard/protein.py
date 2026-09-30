@@ -15,7 +15,7 @@ from .site import Site
 from .track import Track
 from .exceptions import ProteinException
 from .import general_utilities
-from .interfaces.si_domains import add_domains_from_dictionary
+from .interfaces.interface_tools import check_annotation_dictionary
 
 
 # <><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><>
@@ -53,6 +53,11 @@ class Protein:
             Some sort of name-based identifier for the protein. Can be 
             anything - is not used internally so no restraints, but could be 
             used by other bits of analysis. 
+
+        proteome : shephard.proteome.Proteome
+            The Proteome this protein belongs to. Proteins are normally 
+            created by a Proteome (e.g. via Proteome.add_protein()) rather 
+            than directly.
         
         unique_ID : str 
             The unique_ID should be a short unique identifier. When added to 
@@ -90,10 +95,12 @@ class Protein:
 
         general_utilities.variable_is_dictionary(attributes, ProteinException, f'attributes argument passed to protein {self._name} is not a dictionary', or_none=True)
 
+        # note we take a (shallow) copy so Proteins built from the same
+        # attributes dictionary do not end up sharing (and mutating) it
         if attributes is None:
             self._attributes  = {}
         else:
-            self._attributes  = attributes
+            self._attributes  = dict(attributes)
 
         
         # initialize the empty dictionaries for the set of sites, domains and tracks
@@ -187,11 +194,10 @@ class Protein:
 
         """
         
-        # only check if safe is true
-        self._check_position_is_valid(position)
+        # validates (and casts to int) the position
+        position = self._check_position_is_valid(position)
 
-        # cast to integer incase...
-        return self._sequence[int(position)]
+        return self._sequence[position]
 
 
 
@@ -245,8 +251,11 @@ class Protein:
         """
 
         # validate passed range
-        self._check_position_is_valid(start, helper_string=f'Invalid sequence start position [{start}]. Sequence runs between 1 and {self._len}')
-        self._check_position_is_valid(end, f'Invalid sequence end position [{end}]. Sequence runs between 1 and {self._len}')
+        start = self._check_position_is_valid(start, helper_string=f'Invalid sequence start position [{start}]. Sequence runs between 1 and {self._len}')
+        end = self._check_position_is_valid(end, f'Invalid sequence end position [{end}]. Sequence runs between 1 and {self._len}')
+
+        if start > end:
+            raise ProteinException(f'Invalid sequence region: start [{start}] is after end [{end}]')
             
         # note +1 because we're inclusive with positions
         return self._sequence[start:end + 1]
@@ -274,8 +283,8 @@ class Protein:
         return_indices : bool (default = False)
             Flag which, if set to true, means this function returns a TUPLE 
             where position 0 is the string corresponding to the region of 
-            interest, position 2 is the start index (in normal SHEPHARD            
-            indexing, i.e. starting from 1) and position 3 is the end index 
+            interest, position 1 is the start index (in normal SHEPHARD            
+            indexing, i.e. starting from 1) and position 2 is the end index 
             (in normal SHEPHARD indexing).
 
         Returns
@@ -291,10 +300,15 @@ class Protein:
         """
         
         # sanity check position input
-        self._check_position_is_valid(position, helper_string=f'Sequence position {int(position)} is outside of protein limits (1-{len(self)})')
+        position = self._check_position_is_valid(position, helper_string=f'Sequence position {position} is outside of protein limits (1-{len(self)})')
         
-        # compute start/end of context according to the offset
-        (p1, p2) = sequence_utilities.get_bounding_sites(position, offset, self._len)
+        # compute start/end of context according to the offset. Note an
+        # invalid (e.g. negative) offset raises a UtilitiesException, which we
+        # re-raise as a ProteinException for consistency
+        try:
+            (p1, p2) = sequence_utilities.get_bounding_sites(position, offset, self._len)
+        except exceptions.UtilitiesException as e:
+            raise ProteinException(str(e)) from e
 
         # note +1 because we're inclusive with positioning here (and index from 1)
         if return_indices:
@@ -361,14 +375,16 @@ class Protein:
         ---------------
         copy : bool (default = False)
             Boolean flag - if set to true a copy of the updated sequence is 
-            returned, if False then the function returns None. In both cases 
-            the associated protein's sequence is altered.            
+            returned and the Protein's sequence is NOT altered. If False 
+            then the Protein's sequence is altered and the function returns 
+            None.
         
         safe : bool (default = True)
             Boolean flag that defines how to respond if an update changes 
             the sequence length. If set to true, a change that alters the 
             sequence length will trigger an exception, if False it will 
-            continue unannounced.
+            continue unannounced. Note this only applies when copy=False,
+            since when copy=True the Protein itself is never changed.
 
         Returns
         ---------------
@@ -395,7 +411,7 @@ class Protein:
         s = s.replace('*','')  # * = stop
         s = s.replace('-','')  # - = gap
 
-        if safe is True:
+        if safe is True and copy is False:
             if len(s) != old_len:
                 raise ProteinException('When altering the sequence to remove invalid characters the sequence length changed. This will invalidate positional attributes, such as sites and domains, as these are not automatically updated!')
 
@@ -430,20 +446,69 @@ class Protein:
 
         Returns
         -----------
-        None
-            If the position falls within the protein sequence None is 
-            returned, otherwise an exception is raised.
+        int
+            If the position falls within the protein sequence the position
+            is returned as an int (so e.g. np.int64(5) or 5.0 become 5), 
+            otherwise an exception is raised. Note that non-integer 
+            positions (e.g. 2.5, NaN, None or 'abc') also raise a 
+            ProteinException.
 
         """
 
+        # validates the type (raising a ProteinException for things like
+        # 2.5, NaN, None or 'abc' rather than letting a raw TypeError or
+        # ValueError escape, or silently truncating 2.5 to 2)
+        position = general_utilities.cast_position(position, ProteinException)
+
         # recal we're operating in a 1-indexed space
         if sequence_utilities.inside_region(1, self._len, position):
-            return None
+            return position
         else:
             if helper_string:                
                 raise ProteinException(helper_string)
             else:
-                raise ProteinException(f'Position {int(position)} falls outside of sequence')
+                raise ProteinException(f'Position {position} falls outside of sequence (1-{self._len})')
+
+
+    ## ------------------------------------------------------------------------
+    ##
+    def _check_range_is_valid(self, start, end, wiggle=0):
+        """
+        Internal function that validates a start/end range (and a wiggle
+        value) passed to one of the range-based selector functions, and 
+        returns them as ints.
+
+        Parameters
+        ---------------
+        start : int 
+            Start position of the range (inclusive).
+
+        end : int 
+            End position of the range (inclusive).
+
+        wiggle : int (default = 0)
+            Non-negative integer that extends the range at both ends.
+
+        Returns
+        -----------
+        tuple of int
+            (start, end, wiggle) cast to ints. Raises a ProteinException if 
+            start or end fall outside the protein, if start > end, or if 
+            wiggle is not a non-negative integer.
+
+        """
+
+        start = self._check_position_is_valid(start, helper_string=f'Sequence region start [{start}] falls outside of the sequence (1-{self._len})')
+        end = self._check_position_is_valid(end, helper_string=f'Sequence region end [{end}] falls outside of the sequence (1-{self._len})')
+
+        if start > end:
+            raise ProteinException(f'Invalid sequence region: start [{start}] is after end [{end}]')
+
+        wiggle = general_utilities.cast_position(wiggle, ProteinException, name='wiggle')
+        if wiggle < 0:
+            raise ProteinException('Passed a wiggle value less than 0')
+
+        return (start, end, wiggle)
 
 
     
@@ -495,8 +560,8 @@ class Protein:
              
 
         safe : bool (default = True)
-            Flag which if true with throw an exception if an attribute 
-            with the same name already exists
+            Flag which if true will throw an exception if the requested 
+            attribute is missing. If False, None is returned instead.
                         
         Returns
         ---------
@@ -666,6 +731,10 @@ class Protein:
             ``<Protein>.track_names`` (which returns a list of the valid
             track names).
 
+        safe : bool (default = True)
+            If True, requesting a Track that does not exist raises a 
+            ProteinException; if False, None is returned instead.
+
         Returns
         ---------
         Unknown 
@@ -713,14 +782,15 @@ class Protein:
 
         safe : bool (default = True)
             Flag which if true with throw an exception if a track that 
-            matches the passed name does not already exist.
+            matches the passed name does not already exist, or if the 
+            Track is a symbols track (and so has no values).
             
         Returns
         ---------
         Unknown 
             Will either return the values associated with the track, OR
-            will return None if safe=False and there was no Track that
-            matched the name.
+            will return None if safe=False and there was no values Track 
+            that matched the name.
         
         """
 
@@ -761,14 +831,15 @@ class Protein:
 
         safe : bool (default = True)
             Flag which if true with throw an exception if a track that 
-            matches the passed name does not already exist.
+            matches the passed name does not already exist, or if the 
+            Track is a values track (and so has no symbols).
             
         Returns
         ---------
         Unknown 
-            Will either return the values associated with the track, OR
-            will return None if safe=False and there was no Track that
-            matched the name.
+            Will either return the symbols associated with the track, OR
+            will return None if safe=False and there was no symbols Track 
+            that matched the name.
         
         """
 
@@ -799,25 +870,20 @@ class Protein:
         ----------
         tuple
            Returns a 2-position tuple where the first position is the 
-           start po
+           start position and the second the end position.
 
         """
 
-        # set to default values OR convert to int
-        try:
-            if start is None:
-                _start = 1
-            else:
-                _start = int(start)
+        # set to default values OR validate and convert to int. Note that
+        # _check_range_is_valid also checks both positions fall inside the
+        # protein and that start <= end
+        if start is None:
+            start = 1
 
-            if end is None:
-                _end = len(self)
-            else:
-                _end = int(end)
+        if end is None:
+            end = len(self)
 
-        except ValueError:
-            raise exceptions.ProteinException(f'When selecting sub-region for track values could not convert one of the start/end to an int: start={start}, end={end}')
-            
+        (_start, _end, _) = self._check_range_is_valid(start, end)
 
         return (_start, _end)
 
@@ -867,20 +933,20 @@ class Protein:
             else:
                 return None
 
-        # try and get values
+        # check the track is the right type BEFORE we try and slice into it,
+        # so safe=False returns None (as documented) rather than the Track
+        # raising a TrackException
+        if t.track_type != mode:
+            if safe:
+                raise exceptions.ProteinException(f'Requested track {mode} for track [{t.name}] in protein [{self}] but this is a {t.track_type} track, so no {mode} are available')
+            else:
+                return None
+
+        # get values or symbols
         if mode == 'values':
-            v = t.values_region(start, end)
-        elif mode == 'symbols':
-            v = t.symbols_region(start, end)
-
-        # if v is a value or safe is False just return v (will either be values
-        # or None)
-        if v is not None or not safe:
-            return v
-
-        # we only get here if v is None and safe is True
+            return t.values_region(start, end)
         else:
-            raise exceptions.ProteinException(f'Requested track values for track [{t.name}] in protein [{self}] but no values available')
+            return t.symbols_region(start, end)
         
 
 
@@ -896,9 +962,9 @@ class Protein:
 
         * A **symbols track** should be a list or string of symbolic characters
         
-        In either case, the iterable should have a 1:1 mapping with the sequence
-        Finally, Tracks can have both a value and a symbol, although in general 
-        it probably makes sense to use multiple tracks. 
+        In either case, the iterable should have a 1:1 mapping with the sequence.
+        Note that a Track must have EITHER values OR symbols - passing both
+        raises an exception.
 
         Parameters
         ---------------
@@ -936,7 +1002,7 @@ class Protein:
             if safe is True:
                 raise exceptions.ProteinException(f'Trying to add Track [{name}] in protein [{self.name}] but Track already exists')
 
-        self.__assign_track(name, Track(name, self, values, symbols, attributes))
+        self.__assign_track(name, lambda: Track(name, self, values, symbols, attributes))
 
 
     ## ------------------------------------------------------------------------
@@ -953,7 +1019,7 @@ class Protein:
         build_track_values allows you to define a function that converts 
         amino acid sequence into a numerical list or np.array, which gets 
         written as a values track. If you want a symbols track, use 
-        build_track_symbols().
+        build_track_symbols_from_sequence().
         
         Specifically, the argument trackfunction must be a user-defined 
         function. This function can be defined anywhere, but should take 
@@ -976,9 +1042,9 @@ class Protein:
         ------------
 
         name : string
-            Name of the track to be used. Should be unique and will always 
-            overwrite an existing track with the same name (no safe keyword 
-            provided here).
+            Name of the track to be used. If a Track with this name already
+            exists an exception is raised unless safe=False, in which case
+            the existing Track is over-written.
             
         trackfunction : function
             A user define function that has the following properties:
@@ -988,7 +1054,7 @@ class Protein:
                 is passed (untouched) THROUGH build_track_values 
                 from sequence to the trackfunction at runtime
 
-        function_keywords : dictionary
+        input_dictionary : dictionary (default = None)
             This is a dictionary that will be passed to the trackfunction 
             as the second argument IF it is provided. In this way, the user 
             can pass an arbitrarily complex set of arguments to the 
@@ -1047,8 +1113,8 @@ class Protein:
     
             # now assuming ProtOb is a Protein object, this will add a new 
             # track
-            ProtOb.build_track_values('charge_vector', trackbuilder, 
-            function_dictionary=input_dictionary)
+            ProtOb.build_track_values_from_sequence('charge_vector', trackbuilder, 
+                                                    input_dictionary=input_dictionary)
  
         In this example we defined a function that converts an amino acid 
         string into a numerical list where positively charged residues = +1
@@ -1058,8 +1124,8 @@ class Protein:
         Note this is analagous to defining our function and then running::
 
             s = ProtOb.sequence
-            newtrack = trackbuilder(s, ['K','R'], ['E',D'])
-            ProbOb.add_track('charge_vector', values=newtrack)
+            newtrack = trackbuilder(s, input_dictionary)
+            ProtOb.add_track('charge_vector', values=newtrack)
 
 
         **Some FAQs:**
@@ -1083,7 +1149,7 @@ class Protein:
             built_track = trackfunction(self.sequence, input_dictionary)
             
         # finally add the track
-        self.__assign_track(name, Track(name, self, values=built_track, symbols=None))
+        self.__assign_track(name, lambda: Track(name, self, values=built_track, symbols=None))
 
 
 
@@ -1100,7 +1166,7 @@ class Protein:
         build_track_symbols allows you to define a function that converts 
         amino acid sequence into a symbolic list or string, which gets 
         written as a symbols track. If you want a values track, use 
-        build_track_values().
+        build_track_values_from_sequence().
         
         Specifically, the argument trackfunction must be a user-defined 
         function. This function can be defined anywhere, but should take 
@@ -1123,9 +1189,9 @@ class Protein:
         ------------
 
         name : string
-            Name of the track to be used. Should be unique and will always 
-            overwrite an existing track with the same name (no safe keyword 
-            provided here).
+            Name of the track to be used. If a Track with this name already
+            exists an exception is raised unless safe=False, in which case
+            the existing Track is over-written.
 
         trackfunction : funct
             A user define function that has the following properties:
@@ -1135,7 +1201,7 @@ class Protein:
                 passed (untouched) THROUGH build_track_values from sequence to 
                 the trackfunction at runtime
 
-        function_keywords : dict (default None)
+        input_dictionary : dict (default None)
             This is a dictionary that will be passed to the trackfunction as 
             the second argument IF it is provided. In this way, the user can 
             pass an arbitrarily complex set of arguments to the trackfunction 
@@ -1192,8 +1258,8 @@ class Protein:
             input_dictionary = {'v1':['K','R'], 'v2':['E','D']}
 
             # now assuming ProtOb is a Protein object, this will add a new track
-            ProtOb.build_track_values('charge_string', trackbuilder, 
-                                       function_dictionary=input_dictionary)
+            ProtOb.build_track_symbols_from_sequence('charge_string', trackbuilder, 
+                                                     input_dictionary=input_dictionary)
         
         In this example we defined a function that converts an amino acid 
         string into a coarse-grained string representation where positive 
@@ -1202,8 +1268,8 @@ class Protein:
         Note this is analagous to defining our function and then running::
 
             s = ProtOb.sequence
-            newtrack = trackbuilder(s, ['K','R'], ['E',D'])
-            ProbOb.add_track('charge_vector', values=newtrack)
+            newtrack = trackbuilder(s, input_dictionary)
+            ProtOb.add_track('charge_string', symbols=newtrack)
 
         **FAQs:**
 
@@ -1226,7 +1292,7 @@ class Protein:
             built_track = trackfunction(self.sequence, input_dictionary)
             
         # finally add the track
-        self.__assign_track(name, Track(name, self, values=None, symbols=built_track))
+        self.__assign_track(name, lambda: Track(name, self, values=None, symbols=built_track))
 
 
 
@@ -1237,26 +1303,26 @@ class Protein:
         Function that constructs a track using a given 
         track_definition_function and a user provided input_data object. Very 
         little constraint is set here, other than the fact the name should be a 
-        string and  track_definition function should return a dictionary with 
-        (at least)  two key:value pairings: `symbols` and `values`, where the 
-        corresponding  value for each is bona-fide track input data.
+        string and the track_definition function should return a dictionary 
+        with EITHER a `values` OR a `symbols` key, where the corresponding 
+        value is bona-fide track input data (a Track cannot have both).
         
         Parameters
         ------------
 
         name : string
-            Name of the track to be used. Should be unique and will always 
-            overwrite an existing track with the same name (no safe keyword 
-            provided here).
+            Name of the track to be used. If a Track with this name already
+            exists an exception is raised unless safe=False, in which case
+            the existing Track is over-written.
             
         input_data : ?
             Some kind of data that will be passed to the track_definition_function 
         
         track_definition_function : function
             Function that takes in `input_data` and returns a dictionary 
-            with a 'values' and a 'symbols' key and value pairing. The 
-            values that map to 'values' and 'symbols' will be added as a 
-            single new track defined by name.
+            with either a 'values' or a 'symbols' key (a missing key is 
+            treated as None). The corresponding data will be added as a 
+            new track defined by name.
 
         safe : bool (default = True)
             If set to True over-writing tracks will raise an exception, 
@@ -1275,16 +1341,19 @@ class Protein:
 
         track_out = track_definition_function(input_data)
 
-        values = track_out['values']
-        symbols = track_out['symbols']
+        if not isinstance(track_out, dict):
+            raise exceptions.ProteinException(f'track_definition_function must return a dictionary with a "values" or "symbols" key, but returned an object of type [{type(track_out).__name__}]')
 
-        self.__assign_track(name, Track(name, self, values=values, symbols=symbols))
+        values = track_out.get('values', None)
+        symbols = track_out.get('symbols', None)
+
+        self.__assign_track(name, lambda: Track(name, self, values=values, symbols=symbols))
 
 
 
     ## ------------------------------------------------------------------------
     ##
-    def __assign_track(self, name, new_track):
+    def __assign_track(self, name, build_track):
         """
         INTERNAL FUNCTION (not for public API use)
 
@@ -1298,16 +1367,23 @@ class Protein:
         counted forever, so a Track name could linger in the Proteome after
         every Track with that name had been removed.
 
-        Note the new Track is built by the caller BEFORE we get here, so if
-        construction fails the pre-existing Track is left untouched.
+        The new Track is built by calling build_track() AFTER the old Track
+        has been removed. This matters because a Track name is tied to a 
+        single track type (values or symbols) across the Proteome; if the 
+        old Track were still counted, replacing (say) the only values Track 
+        called 'x' with a symbols Track called 'x' would be rejected. If 
+        building the new Track fails, the old Track is restored, so a failed
+        overwrite leaves the pre-existing Track (and the Proteome's 
+        book-keeping) exactly as it was.
 
         Parameters
         ---------------
         name : str
             Name the Track will be stored under.
 
-        new_track : shephard.track.Track
-            The newly-constructed Track object.
+        build_track : callable
+            Function taking no arguments that constructs and returns the new
+            Track object.
 
         Returns
         ---------------
@@ -1316,8 +1392,20 @@ class Protein:
 
         """
 
-        if name in self._tracks:
-            self.remove_track(self._tracks[name])
+        old_track = self._tracks.get(name, None)
+
+        if old_track is not None:
+            self.remove_track(old_track)
+
+        try:
+            new_track = build_track()
+        except Exception:
+
+            # put the old Track back (including its book-keeping entry)
+            if old_track is not None:
+                self._tracks[name] = old_track
+                self.proteome._Track__update_track_names(name, old_track.track_type)
+            raise
 
         self._tracks[name] = new_track
 
@@ -1355,19 +1443,17 @@ class Protein:
 
         # this means we can pass a None into the remove tracks function and it doesnt kill things - makes
         # it syntactically simple to search over a proteome to remove tracks of a specific type using
-        if type(track_object) != Track:
+        if not isinstance(track_object, Track):
             if safe is False:
                 return 
             else:
                 raise ProteinException('track_object was not a Track, but safe=True')
                 
-        # failsafe to ensure we can only delete tracks that truly come from the protein we're passing
-        # into
-        if track_object.protein.unique_ID != self.unique_ID:
-            raise ProteinException(f'Passed Track [{track_object}] not found in this protein [{self}]')
-                    
-        # if the passed track object name was found in this protein
-        if track_object.name in self._tracks:
+        # note we check this EXACT Track object is held by this Protein (rather
+        # than just matching the name) so a same-named Track from another 
+        # Protein, or a stale Track that has since been over-written, cannot 
+        # delete this Protein's current Track
+        if self._tracks.get(track_object.name, None) is track_object:
             self.proteome.__decrement_track_names(track_object.name)
             del self._tracks[track_object.name]
         else:
@@ -1517,9 +1603,10 @@ class Protein:
             as it makes it easy to include duplicates which by default are 
             prevented when autoname=False.
 
-        verbose : bool (default = True)
-            Flag that defines how 'loud' output is. Will warn about errors on 
-            adding domains.
+        verbose : bool (default = False)
+            Flag that defines how 'loud' output is. If True, a warning is
+            printed for any domain that is skipped because it could not be
+            added (only relevant when safe=False).
 
         Returns
         -------
@@ -1529,9 +1616,25 @@ class Protein:
         
         """
 
-        # create the input dictionary
-        in_dict = {self.unique_ID:list_of_domains}
-        add_domains_from_dictionary(self.proteome, in_dict, autoname=autoname, safe=safe, verbose=verbose)
+        # validate the list of domains up front, so malformed input fails 
+        # before anything is added. Note we pass a dictionary keyed by this 
+        # protein's unique_ID so we can reuse the same checks as the 
+        # interfaces use
+        check_annotation_dictionary({self.unique_ID: list_of_domains}, ['start', 'end', 'domain_type'], 'Protein.add_domains()')
+
+        # note we add the domains directly to this Protein, rather than 
+        # looking the Protein up in the Proteome by unique_ID (which would 
+        # silently do nothing, or annotate a different Protein, if this 
+        # Protein has been removed from or replaced in its Proteome)
+        for domain in list_of_domains:
+            try:
+                self.add_domain(domain['start'], domain['end'], domain['domain_type'], attributes=domain.get('attributes', None), safe=safe, autoname=autoname)
+            except (ProteinException, exceptions.DomainException) as e:
+                msg = f"- skipping domain at {domain['start']}-{domain['end']} on {self}"
+                if safe:
+                    exceptions.print_and_raise_error(msg, e)
+                elif verbose:
+                    exceptions.print_warning(msg)
 
 
         
@@ -1539,13 +1642,12 @@ class Protein:
     ##
     def add_domain(self, start, end, domain_type, attributes=None, safe=True, autoname=False):
         """
-        Function that adds a domain, automatically generating a unique name if 
-        none is provided. Domain type can be used to assign a specific type if
-        we want to retrieve domains of a specific type at some point. Position
-        indexing is done for 1 - i.e. the first residue in a protein is 1, not
-        0.
-
-        Allows a domain at a specific position to be 
+        Function that adds a domain to the protein. Each domain is given a 
+        name of the form <domain_type>_<start>_<end>, which must be unique 
+        within the protein (see autoname). Domain type can be used to assign 
+        a specific type if we want to retrieve domains of a specific type at 
+        some point. Position indexing is done for 1 - i.e. the first residue 
+        in a protein is 1, not 0.
 
         Parameters
         -----------
@@ -1554,13 +1656,13 @@ class Protein:
             Position of the start of the domain, inclusive.
 
         end : int 
-            Position of the end of the domain (not inclusive). i.e. if we had 
-            a domain that ran from start=10 end=20, it would be 10 residues 
-            long and include residues [10, 11, 12, 13, 14, 15, 16, 17, 18, 19].
+            Position of the end of the domain, inclusive. i.e. if we had 
+            a domain that ran from start=10 end=20, it would be 11 residues 
+            long and include residues [10, 11, 12, ..., 19, 20].
 
         domain_type : str 
-            None unique string that allows a type identifier to be associated 
-            with a domain. 
+            Non-unique string that allows a type identifier to be associated 
+            with a domain. Cannot be None or an empty string.
 
         attributes : dict (default = None)
             Optional dictionary which allows an arbitrary set of attributes to 
@@ -1568,8 +1670,9 @@ class Protein:
             associated with a protein. 
 
         safe : bool (default = True)
-            If set to True over-writing tracks will raise an exception, 
-            otherwise overwriting a track will simply over-write it. 
+            If set to True over-writing an existing domain (i.e. one with the 
+            same type, start and end) will raise an exception, otherwise the 
+            existing domain will simply be over-written. 
 
         autoname : bool (default = False)
             If autoname is set to true, this function ensures each domain 
@@ -1581,9 +1684,15 @@ class Protein:
             autoname=False.
         """
 
-        # cast input data
-        start = int(start)
-        end = int(end)
+        # validate and cast input data. Note cast_position raises a 
+        # ProteinException for things like 'abc', None or 2.5, rather than 
+        # letting a raw ValueError/TypeError escape (or silently truncating)
+        start = general_utilities.cast_position(start, ProteinException, name='Domain start')
+        end = general_utilities.cast_position(end, ProteinException, name='Domain end')
+
+        if domain_type is None or len(str(domain_type).strip()) == 0:
+            raise ProteinException(f'domain_type cannot be None or an empty string (domain at {start}-{end} in {self})')
+
         domain_type = str(domain_type)
 
         # append start and end position to name. 
@@ -1654,10 +1763,10 @@ class Protein:
                 attributes  : a dictionary of attributes to associate with
                               the domain (optional)
 
-            Note that in principle only start and end are required, although
-            we highly recommend one/both of domain name and domain type. Note
-            also that the domain_definition_function MUST return a list of
-            zero or more dictionaries.
+            Note that start, end, and domain_type are required, while 
+            attributes are optional. Note also that the 
+            domain_definition_function MUST return a list of zero or more 
+            dictionaries.
 
         safe : bool (default = True)
             Flag which if true with throw an exception of a domain with the 
@@ -1696,9 +1805,9 @@ class Protein:
             Domain Object that will be removed from the protein
 
         safe : bool (default = True)
-            Flag that if set to True means the function is robust to the 
-            type of domain_object, and if no such domain exist it is 
-            silently skipped.
+            If True (default), passing something that is not a Domain, or a 
+            Domain that is not in this protein, raises a ProteinException.
+            If False, such input is silently ignored.
 
         Returns
         -----------
@@ -1707,14 +1816,17 @@ class Protein:
             present.
            
         """
-        if type(domain_object) != Domain:
+        if not isinstance(domain_object, Domain):
             if safe is False:
                 return 
             else:
                 raise ProteinException(f'{domain_object} was not a Domain, but safe=True.')
 
-        # if the passed object is found at the excised position
-        if domain_object.domain_name in self._domains:
+        # note we check this EXACT Domain object is held by this Protein (rather
+        # than just matching the name) so a same-named Domain from another 
+        # Protein, or a stale Domain that has since been over-written, cannot
+        # delete this Protein's current Domain
+        if self._domains.get(domain_object.domain_name, None) is domain_object:
             
             # update proteome
             self.proteome.__decrement_domain_types(domain_object.domain_type)
@@ -1863,13 +1975,8 @@ class Protein:
         # check the mode keyword is valid
         general_utilities.valid_keyword('mode', mode, ['internal','overlap-strict','overlap'])
 
-        # check the start and end values are valid
-        self._check_position_is_valid(start,  helper_string=f'Sequence region cannot start below 1 [{int(start)}]')
-        self._check_position_is_valid(end, f'Sequence region cannot end after the sequence length ({int(self._len)}) [{int(end)}]')
-
-        # check the wiggle passed is valid
-        if wiggle < 0:
-            raise ProteinException('Passed a wiggle value less than 0')
+        # check the start, end, and wiggle values are valid (and cast to int)
+        (start, end, wiggle) = self._check_range_is_valid(start, end, wiggle)
 
         return_list = []
         
@@ -1891,12 +1998,12 @@ class Protein:
                     valid = True
 
             # if we haven't already found an domain and the mode is overlap
+            # then ANY shared residue counts. Note positions are inclusive, 
+            # so a range ending on the domain's first residue overlaps it 
+            # (previously this used p2 > domain.start, which missed that case)
             if valid is False and mode == 'overlap':
 
-                if p1 <= domain.start and p2 > domain.start:
-                    valid = True
-
-                if p1 <= domain.end and p2 > domain.end:
+                if p1 <= domain.end and p2 >= domain.start:
                     valid = True
             
 
@@ -2034,21 +2141,30 @@ class Protein:
         position : int
             Defines the position in the sequence we want to interrogate 
 
+        safe : bool (default = True)
+            If True, requesting a position with no sites raises a 
+            ProteinException; if False an empty list is returned instead.
+
         Returns
         ---------
         list
             Returns a list with between 0 and n sites. Will raise an exception
             if the passed position cannot be found in the codebase unless safe=False,
-            in which case an empty list is returned.
+            in which case an empty list is returned. Note the list is a copy,
+            so it is safe to (for example) remove Sites while iterating over it.
 
         """
 
-        if int(position) in self._sites:
-            return self._sites[int(position)]
+        position = general_utilities.cast_position(position, ProteinException)
 
+        # note we return a copy of the list - returning the internal list 
+        # meant that iterating over it while calling remove_site() skipped 
+        # every other Site, and mutating it corrupted the book-keeping
+        if position in self._sites:
+            return list(self._sites[position])
 
         if safe:
-            raise exceptions.ProteinException(f'No sites at position {int(position)} in protein {self.unique_ID}\n\nAvailable sites are: {self.site_positions!s}')
+            raise exceptions.ProteinException(f'No sites at position {position} in protein {self.unique_ID}\n\nAvailable sites are: {self.site_positions!s}')
         else:
             return []
             
@@ -2079,7 +2195,7 @@ class Protein:
         position : int
             Position of site (recall we index from 1 - i.e. the first 
             residue in  a protein = 1, not 0. Note that this value is cast 
-            to int.
+            to int, but a non-integer value (e.g. 2.5) raises an exception.
 
         site_type : string 
             Non-unique string that allows a type identifier to be associated 
@@ -2100,17 +2216,19 @@ class Protein:
         
         """
         
-        # recal inside_regions is inclusive
-        if not sequence_utilities.inside_region(1, self._len, position):
-            raise ProteinException(f"Trying to add site to protein [{self!s}] at positions [{int(position)}] - this falls outside the protein's dimensions [{int(1)}-{int(self._len)}]")
+        # validates (and casts to int) the position
+        position = self._check_position_is_valid(position, helper_string=f"Trying to add site to protein [{self!s}] at position [{position}] - this falls outside the protein's dimensions [1-{self._len}]")
 
-        # cast the position to an int and if there are no sites at that position create an empty list there
-        position = int(position)        
-        if position not in self._sites:
-            self._sites[position] = []
+        if site_type is None or len(str(site_type).strip()) == 0:
+            raise ProteinException(f'site_type cannot be None or an empty string (site at {position} in {self})')
+
+        # build the Site BEFORE touching self._sites, so if construction fails
+        # (e.g. a value that cannot be cast to a float) we do not leave an 
+        # empty entry behind at this position
+        new_site = Site(position, site_type, self, symbol, value, attributes)
 
         # add the site!
-        self._sites[position].append(Site(position, site_type, self, symbol, value, attributes))
+        self._sites.setdefault(position, []).append(new_site)
 
 
     ## ------------------------------------------------------------------------
@@ -2124,17 +2242,17 @@ class Protein:
 
         Parameters
         ------------
-        site : Site Object
-            Unique ID that will be used to retrieve a given protein. Note 
+        site_object : Site Object
+            Site object that will be removed from the protein. Note 
             that remove_site() can tollerate None as the site_object if 
             Safe=False to enable a single for-loop to iterate over a 
             proteome and remove all sites of a specific type without 
             worrying as to if the site is present or not.
 
         safe : bool
-            Flag that if set to True means if a passed unique_ID is missing
-            from the underlying proteome object an exception wll be raised 
-            (ProteomeException). If False a missing unique_ID is ignored.
+            Flag that if set to True means if the passed Site is not in 
+            this protein an exception wll be raised (ProteinException). 
+            If False a missing Site is ignored.
 
         Returns
         -----------
@@ -2143,7 +2261,7 @@ class Protein:
            
         """
 
-        if type(site_object) != Site:
+        if not isinstance(site_object, Site):
             if safe is False:
                 return 
             else:
@@ -2160,13 +2278,15 @@ class Protein:
                 raise ProteinException(f'Site object is at position {site_position} but no sites were found in protein {self.unique_ID} at this position')
             
 
-        # if the passed object is found at the excised position
-        if site_object in self._sites[site_position]:
+        # if the passed object is found at the excised position. Note we match
+        # on identity rather than equality
+        idx = next((i for i, s in enumerate(self._sites[site_position]) if s is site_object), None)
+        if idx is not None:
             
             self.proteome.__decrement_site_types(site_object.site_type)
 
             # remove object
-            self._sites[site_position].remove(site_object)
+            del self._sites[site_position][idx]
 
             # remove position entry if no other sites at that location 
             if len(self._sites[site_position]) == 0:
@@ -2254,12 +2374,8 @@ class Protein:
        
         return_dict = {}
 
-        self._check_position_is_valid(start,  helper_string=f'Sequence region cannot start below 1 [{int(start)}]')
-        self._check_position_is_valid(end, f'Sequence region cannot end after the sequence length ({int(self._len)}) [{int(end)}]')
-
-        # check the wiggle passed is valid
-        if wiggle < 0:
-            raise ProteinException('Passed a wiggle value less than 0')
+        # check the start, end, and wiggle values are valid (and cast to int)
+        (start, end, wiggle) = self._check_range_is_valid(start, end, wiggle)
 
 
         # recal p1 and p2 should be in real-world indices 
@@ -2268,9 +2384,11 @@ class Protein:
 
         # recall we need +1 offset so we go to the end - positions/ranges are inclusive
         # when talking about proteins
+        # note we copy each list so the caller cannot mutate the Protein's 
+        # internal book-keeping (e.g. by removing Sites while iterating)
         for j in range(p1, p2+1):
             if j in self._sites:
-                return_dict[j] = self._sites[j]
+                return_dict[j] = list(self._sites[j])
 
 
         if return_list is True:
@@ -2426,7 +2544,9 @@ class Protein:
         return_dict = {}
 
         # for each key (which reflects a site position in the passed dictionary)
-        for i in indict:
+        # note we walk the positions in order so results are sorted N- to 
+        # C-terminal, consistent with Protein.sites
+        for i in sorted(indict):
 
             # for each site found in the list associated with that position
             for site_object in indict[i]:
@@ -2455,7 +2575,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     def __repr__(self):             
-        return f"| Protein: {self.unique_ID} - L={int(self._len)}, #t={len(self.tracks)}, #d={len(self.domains)}, #s={len(self.sites)}, #a={len(self.attributes)} |"
+        return f"| Protein: {self.unique_ID} - L={int(self._len)}, #t={len(self._tracks)}, #d={len(self._domains)}, #s={sum(len(v) for v in self._sites.values())}, #a={len(self._attributes)} |"
         
 
 

@@ -55,7 +55,7 @@ class _ProteinAttributesInterface:
             raised even when skip_bad is True.
             Default = True
 
-        preauthorized_ids : list of str (default = None)
+        preauthorized_uids : list of str (default = None)
             List of unique_IDs that are expected to have relevant protein attributes
             If None then all protein attributes are parsed. Avoids parsing
             lines that are not needed into the interface objects.
@@ -64,11 +64,13 @@ class _ProteinAttributesInterface:
 
         bad_count = 0
 
-        if delimiter == ':':
-            raise InterfaceException('When parsing domain file cannot use ":" as a delimeter because this is used to delimit key/value pairs (if provided)')
+        # number of lines skipped because their unique_ID was not preauthorized
+        # (used to warn when a file matches nothing in the Proteome)
+        self.n_unmatched = 0
 
-        with open(filename,'r') as fh:
-            content = fh.readlines()
+        interface_tools.validate_delimiter(delimiter, 'reading a protein attributes file')
+
+        content = interface_tools.read_lines(filename, 'reading a protein attributes file')
 
         # convert the preauthorized uids to a set for faster lookup
         if preauthorized_uids is not None:
@@ -85,7 +87,7 @@ class _ProteinAttributesInterface:
             if interface_tools.is_comment_line(line):
                 continue
 
-            sline = line.strip().split(delimiter)
+            sline = interface_tools.split_line(line, delimiter)
 
             # try
             try:
@@ -94,7 +96,11 @@ class _ProteinAttributesInterface:
                 # check if UID associated with this line is found in the
                 # preauthorized list. If  not then skip this line
                 if preauthorized_uids is not None and unique_ID not in preauthorized_uids:
+                    self.n_unmatched = self.n_unmatched + 1
                     continue
+
+                if len(unique_ID) == 0:
+                    raise InterfaceException('unique_ID (column 1) is empty')
                 
                 # if some key/value pairs were included then parse these out one at a
                 # time. Note this sits INSIDE the try/except so a malformed attribute
@@ -178,7 +184,9 @@ def add_protein_attributes_from_file(proteome,
         If set to True, this function will return the protein_attributes 
         dictionary and will NOT add that dictionary to the proteome - 
         i.e. the function basically becomes a parser for SHEPHARD-compliant        
-        protein_attributes files. 
+        protein_attributes files. Note that only lines whose unique_ID 
+        matches a protein in the passed Proteome are included in the
+        dictionary.
 
     safe : bool (default = True)
         If set to True then any exceptions raised during the 
@@ -206,7 +214,8 @@ def add_protein_attributes_from_file(proteome,
         
     verbose : bool (default = True)
         Flag that defines how 'loud' output is. Will warn about errors on 
-        adding attributes.
+        adding attributes, and if none of the lines in the file match a
+        protein in the Proteome.
 
     Returns
     ----------- 
@@ -214,8 +223,9 @@ def add_protein_attributes_from_file(proteome,
         If return_dictionary is set to False (default) then this function 
         has no return value, but the protein_attributes are added to the 
         Proteome object passed as the first argument. If return_dictionary
-        is set to True the function returns the parsed domains_dictionary 
-        without adding the newly-read protein_attributes to the proteome.
+        is set to True the function returns the parsed protein attributes
+        dictionary without adding the newly-read protein_attributes to the 
+        proteome.
 
     """
 
@@ -227,6 +237,8 @@ def add_protein_attributes_from_file(proteome,
                                                               delimiter=delimiter,
                                                               skip_bad=skip_bad,
                                                               preauthorized_uids=proteome.proteins)
+
+    interface_tools.warn_if_nothing_matched(protein_attribute_interface.n_unmatched, len(protein_attribute_interface.data), filename, verbose)
 
     if return_dictionary:
         return protein_attribute_interface.data
@@ -262,7 +274,8 @@ def add_protein_attributes_from_dictionary(proteome, protein_attribute_dictionar
         protein IDs and the values is a list of dictionaries. Each of 
         THOSE sub-dictionaries has one (or more) key:value pairs that 
         define key:value pairs that will be associated with the protein 
-        of interest.
+        of interest. For convenience, a value may also be a single 
+        attribute dictionary rather than a list of them.
 
     safe : boolean (default = True)
         If set to True then any exceptions raised during the process of 
@@ -290,18 +303,35 @@ def add_protein_attributes_from_dictionary(proteome, protein_attribute_dictionar
     """
 
     # check first argument is a Proteome
-    interface_tools.check_proteome(proteome, 'add_protein_attributes (si_protein_attributes)')
+    interface_tools.check_proteome(proteome, 'add_protein_attributes_from_dictionary (si_protein_attributes)')
+
+    if not isinstance(protein_attribute_dictionary, dict):
+        raise InterfaceException(f'add_protein_attributes_from_dictionary (si_protein_attributes): expected a dictionary mapping unique_IDs to a list of attribute dictionaries, but got an object of type [{type(protein_attribute_dictionary).__name__}]')
+
+    # normalize each entry to a list of attribute dictionaries. The file parser
+    # returns a LIST per unique_ID but a hand-built dictionary will often map
+    # to a single dictionary; we accept both (as the writer already does).
+    # Note we do this up-front so malformed input fails before anything is added
+    normalized = {}
+    for unique_ID, entries in protein_attribute_dictionary.items():
+        if isinstance(entries, dict):
+            entries = [entries]
+
+        if not isinstance(entries, (list, tuple)) or not all(isinstance(AD, dict) for AD in entries):
+            raise InterfaceException(f'add_protein_attributes_from_dictionary (si_protein_attributes): the entry for unique_ID [{unique_ID}] must be an attribute dictionary or a list of attribute dictionaries')
+
+        normalized[unique_ID] = entries
     
     # iterate the (typically smaller) dictionary rather than every protein
     # in the proteome; protein() is an O(1) dict lookup
-    for unique_ID in protein_attribute_dictionary:
+    for unique_ID in normalized:
 
         protein = proteome.protein(unique_ID, safe=False)
         if protein is None:
             continue
 
         # note here each AD is its own dictionary
-        for AD in protein_attribute_dictionary[unique_ID]:
+        for AD in normalized[unique_ID]:
 
             # for each attribute-key
             for k in AD:
@@ -335,10 +365,10 @@ def write_protein_attributes(proteome, filename, delimiter='\t'):
     Parameters
     -----------
     proteome :  Proteome object
-        Proteome object from which the domains will be extracted from
+        Proteome object from which the protein attributes will be extracted
 
     filename : str
-        Filename that will be used to write the new domains file
+        Filename that will be used to write the new protein attributes file
 
     delimiter : str (default = '\\t')
         Character (or characters) used to separate between fields. 
@@ -353,15 +383,19 @@ def write_protein_attributes(proteome, filename, delimiter='\t'):
         
     """
 
-    with open(filename, 'w') as fh:
+    interface_tools.check_proteome(proteome, 'write_protein_attributes (si_protein_attributes)')
+    interface_tools.validate_delimiter(delimiter, 'write_protein_attributes (si_protein_attributes)')
+    interface_tools.check_output_file(filename, 'write_protein_attributes (si_protein_attributes)')
+
+    with open(filename, 'w', encoding='utf-8') as fh:
         for protein in proteome:
             if len(protein.attributes) > 0:
 
-                line = protein.unique_ID
+                line = interface_tools.clean_string(protein.unique_ID, delimiter)
 
                 for k in protein.attributes:
 
-                    atrbt = interface_tools.full_clean_string(protein.attribute(k), delimiter)
+                    atrbt = interface_tools.clean_string(protein.attribute(k), delimiter)
                     key   = interface_tools.full_clean_string(k, delimiter)
 
                     line = line + delimiter +  f"{key}:{atrbt}"
@@ -391,7 +425,8 @@ def write_protein_attributes_from_dictionary(protein_attribute_dictionary, filen
         taking precedence.
 
     filename : str
-        Filename that will be used to write the new domains file
+        Filename that will be used to write the new protein attributes file
+
     delimiter : str (default = '\\t')
         Character (or characters) used to separate between fields. 
         Default is '\t', which is recommended to maintain compliance 
@@ -404,29 +439,41 @@ def write_protein_attributes_from_dictionary(protein_attribute_dictionary, filen
         of protein attributes from this proteome written to disk.
     """
 
-    with open(filename, 'w') as fh:
+    if not isinstance(protein_attribute_dictionary, dict):
+        raise InterfaceException(f'write_protein_attributes_from_dictionary (si_protein_attributes): expected a dictionary mapping unique_IDs to attribute dictionaries, but got an object of type [{type(protein_attribute_dictionary).__name__}]')
 
-        for protein in protein_attribute_dictionary:
+    interface_tools.validate_delimiter(delimiter, 'write_protein_attributes_from_dictionary (si_protein_attributes)')
+    interface_tools.check_output_file(filename, 'write_protein_attributes_from_dictionary (si_protein_attributes)')
 
-            local_attributes = protein_attribute_dictionary[protein]
+    # the file parser returns a LIST of attribute dictionaries per unique_ID,
+    # while hand-built dictionaries typically map to a single dictionary, so
+    # we accept both here. Note we merge everything BEFORE opening the file,
+    # so malformed input does not leave a half-written file behind
+    merged = {}
+    for protein, local_attributes in protein_attribute_dictionary.items():
 
-            # the file parser returns a LIST of attribute dictionaries per unique_ID,
-            # while hand-built dictionaries typically map to a single dictionary, so
-            # we accept both here
-            if isinstance(local_attributes, dict):
-                merged_attributes = local_attributes
-            else:
-                merged_attributes = {}
-                for entry in local_attributes:
-                    merged_attributes.update(entry)
+        if isinstance(local_attributes, dict):
+            merged_attributes = local_attributes
+        elif isinstance(local_attributes, (list, tuple)) and all(isinstance(entry, dict) for entry in local_attributes):
+            merged_attributes = {}
+            for entry in local_attributes:
+                merged_attributes.update(entry)
+        else:
+            raise InterfaceException(f'write_protein_attributes_from_dictionary (si_protein_attributes): the entry for unique_ID [{protein}] must be an attribute dictionary or a list of attribute dictionaries')
+
+        merged[protein] = merged_attributes
+
+    with open(filename, 'w', encoding='utf-8') as fh:
+
+        for protein, merged_attributes in merged.items():
 
             if len(merged_attributes) > 0:
 
-                line = protein
+                line = interface_tools.clean_string(protein, delimiter)
 
                 for k,v in merged_attributes.items():
 
-                    atrbt = interface_tools.full_clean_string(v, delimiter)
+                    atrbt = interface_tools.clean_string(v, delimiter)
                     key   = interface_tools.full_clean_string(k, delimiter)
 
                     line = line + delimiter +  f"{key}:{atrbt}"

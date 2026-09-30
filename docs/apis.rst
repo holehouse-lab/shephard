@@ -98,8 +98,14 @@ Every annotation created this way carries an attribute dictionary, so annotation
      - The UniProt feature identifier, where one exists
    * - ``partner_position``
      - For disulfide bonds and cross-links, where the bonded partner is
+   * - ``ligand`` / ``ligand_id``
+     - For binding sites, the bound ligand's name and identifier, e.g. ``ATP`` and ``ChEBI:CHEBI:30616``
+   * - ``original_sequence`` / ``alternative_sequence``
+     - For natural variants and mutagenesis features, the native residue(s) and the substitution(s), e.g. ``S`` and ``A``
+   * - ``start_modifier`` / ``end_modifier``
+     - Only present when UniProt marks a position as uncertain, e.g. ``UNSURE`` or ``OUTSIDE``
 
-All values are strings, so annotations round-trip cleanly through the SHEPHARD file formats (see :doc:`shephard_file_types`).
+Attributes are only present when UniProt provides the corresponding information. All values are strings, so annotations round-trip cleanly through the SHEPHARD file formats (see :doc:`shephard_file_types`); note that this includes colons in values such as evidence codes, which are preserved as of SHEPHARD 0.2.5.
 
 Choosing what to retrieve
 """"""""""""""""""""""""""
@@ -207,14 +213,20 @@ Both functions return a summary reporting what was actually done. For a single p
     summary = uniprot.annotate_proteome_with_uniprot(P, safe=False, verbose=False)
 
     print(summary['O00401'])
-    # {'domains': 20, 'sites': 6, 'tracks': 0, 'skipped': 0}
+    # {'domains': 12, 'sites': 6, 'tracks': 0, 'skipped': 0}
 
     print(summary['Q9UJX3'])
     # {'domains': 0, 'sites': 0, 'tracks': 0, 'skipped': 0, 'error': 'sequence mismatch'}
 
-The ``safe`` keyword decides what happens when something goes wrong — an accession missing from UniProt, a sequence mismatch, an annotation that falls outside the protein, or a clash with an existing annotation. With ``safe=True`` (the default) any of these raises an ``APIException``; with ``safe=False`` the affected annotation or protein is skipped, recorded in the summary under ``error`` or ``skipped``, and the run continues. For proteome-scale work ``safe=False`` is usually what you want, so that a handful of stale accessions cannot abort a long job.
+The ``safe`` keyword decides what happens when something goes wrong — an accession missing from UniProt, a sequence mismatch, an annotation that falls outside the protein, or a clash with an existing annotation. With ``safe=True`` (the default) any of these raises an ``APIException``. Importantly, every protein is checked (and every annotation planned) *before* anything is added, so when an exception is raised the Proteome is left exactly as it was - you can fix the problem (or switch to ``safe=False``) and simply run again. With ``safe=False`` the affected annotation or protein is skipped, recorded in the summary under ``error`` or ``skipped``, and the run continues. For proteome-scale work ``safe=False`` is usually what you want, so that a handful of stale accessions cannot abort a long job.
 
-Network failures are handled separately and always raise. Rate-limited (HTTP 429) and transient server-side (5xx) responses are retried with exponential backoff, honouring UniProt's ``Retry-After`` header where present; the number of retries is set with ``n_retries``. Client errors such as a malformed accession are not retried, and UniProt's own error message is included in the exception.
+Proteins that could not be annotated at all appear in the summary with one of the following ``error`` values: ``invalid accession`` (the unique_ID, or the value returned by ``accession_from_protein``, is not a validly-formatted accession), ``no record returned``, ``sequence mismatch``, ``no sequence returned``, ``inactive entry``, or ``request failed``.
+
+Note that existing annotations are never over-written: with ``safe=False`` a clash with an existing Domain or Track is skipped and counted under ``skipped``. Note also that, because ``autoname=True`` by default, running the same annotation twice on the same Proteome adds every Domain (and Site) twice.
+
+UniProt only returns records for current, primary accessions (or isoform accessions such as ``P04637-2``). An accession that is obsolete, has been deleted, or is now a *secondary* accession of another entry (because entries were merged) returns no record, and is reported as ``no record returned``; look the accession up on `uniprot.org <https://www.uniprot.org>`_ to find its current primary accession.
+
+Transient network problems are retried with exponential backoff before giving up: rate limiting (HTTP 429), request timeouts (408) and transient server-side failures (500, 502, 503 and 504), as well as dropped or reset connections, timeouts while waiting for a response, and other network errors. UniProt's ``Retry-After`` header is honoured where present (capped at two minutes), and the number of retries is set with ``n_retries``. Client errors such as a malformed accession are not retried, and UniProt's own error message is included in the exception. If a request still fails after retrying, then with ``safe=True`` an ``APIException`` is raised (and, as above, nothing is added), while with ``safe=False`` the proteins in the affected batch are reported with the error ``request failed`` and the rest of the Proteome is still annotated.
 
 Batching and being a good citizen
 """"""""""""""""""""""""""""""""""

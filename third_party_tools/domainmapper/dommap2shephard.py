@@ -2,13 +2,15 @@
 """
 dommap2shephard - command line tool for converting output files from DomainMapper into SHEPHARD-compliant domain files.
 
-Note this module can also be used and integrated into code - the main function of interes
+Note this module can also be used and integrated into code - the main function of interest is
+read_domainmapper_file(), which raises a Dommap2shephardException if the input cannot be parsed.
 
 """
 
 import argparse
+import sys
 import time
-from os.path import exists
+from os.path import exists, isfile
 
 
 _VERSION='1.0'
@@ -16,7 +18,9 @@ _DATE='November 2022'
 
 
 class Dommap2shephardException(Exception):
-    # KEEPING THIS FOR NOW but it's not actually ysed
+    """
+    Exception raised when a DomainMapper file (or record) cannot be parsed.
+    """
     pass
 
 
@@ -134,52 +138,27 @@ class DomainRecord:
         
         # validation to catch inappropriate assignments. Note this is FAR from fullproof but is better
         # than nothing.
-        try:
-            tmp = int(self.start)
-        except ValueError:
-            print('On {self.unique_name}')
-            print('Start value could not be parsed - must be a value, and was passed as {self.start}')
-            exit(1)
-        
-        try:
-            tmp = int(self.end)
-        except ValueError:
-            print('On {self.unique_name}')
-            print('End value could not be parsed - must be a value, and was passed as {self.end}')
-            exit(1)
+        # note these raise a Dommap2shephardException (which the command-line
+        # tool catches and reports) rather than calling exit(), so the module 
+        # can safely be used from other code
+        for (label, value, cast) in [('Start', self.start, int),
+                                     ('End', self.end, int),
+                                     ('Domain index', self.domain_index, int),
+                                     ('Domain max index', self.domain_max_index, int),
+                                     ('E-value', self.evalue, float)]:
+            try:
+                cast(value)
+            except (TypeError, ValueError):
+                raise Dommap2shephardException(f'On {self.unique_name}: {label} value could not be parsed - must be a number, and was passed as [{value}]')
 
-        try:
-            tmp = int(self.domain_index)
-        except ValueError:
-            print('On {self.unique_name}')
-            print('Domain index value could not be parsed - must be a value, and was passed as {self.domain_index}')
-            exit(1)
+        if int(self.end) < int(self.start):
+            raise Dommap2shephardException(f'On {self.unique_name}: end ({self.end}) is before start ({self.start})')
 
-        try:
-            tmp = int(self.domain_max_index)
-        except ValueError:
-            print('On {self.unique_name}')
-            print('Domain max index value could not be parsed - must be a value, and was passed as {self.domain_max_index}')
-            exit(1)
-                        
-        try:
-            tmp = float(self.evalue)
-        except ValueError:
-            print(self.evalue)
-            print('E-value could not be parsed - must be a value, and was passed as {self.evalue}')
-            exit(1)
-
-        if self.insertional not in [True,False]:
-            print("Insertional argument not passed as 'True' or 'False'")
-            exit(1)
-            
-        if self.non_contiguous not in [True,False]:
-            print("Insertional argument not passed as 'True' or 'False'")
-            exit(1)
-        
-        if self.circularly_permuted not in [True,False]:
-            print("Insertional argument not passed as 'True' or 'False'")
-            exit(1)
+        for (label, value) in [('insertional', self.insertional),
+                               ('non_contiguous', self.non_contiguous),
+                               ('circularly_permuted', self.circularly_permuted)]:
+            if value not in [True, False]:
+                raise Dommap2shephardException(f"On {self.unique_name}: {label} argument not passed as 'True' or 'False'")
 
     # -------------------------------------------------------------
     #
@@ -245,7 +224,9 @@ def build_domain_record(uid, sline, domain_count):
         The split line for the DomainMapper record that will be used
         to construct the one (or more) DomainRecord objects
 
-    domain_count = 
+    domain_count : int
+        Number of this domain within the protein (used to build a unique
+        SHEPHARD domain type).
 
     Returns
     ------------
@@ -289,27 +270,27 @@ def build_domain_record(uid, sline, domain_count):
     # the number of records associated with a given
     # domain
 
-    start_end = sline[2].split(',')
+    ranges = sline[2].split(',')
+
+    def _split_range(range_string):
+        tmp = range_string.strip().split('-')
+        if len(tmp) != 2:
+            raise Dommap2shephardException(f'Could not parse the domain range [{range_string}] for protein {uid}; expected start-end')
+        return (tmp[0], tmp[1])
 
     # if this group has non NC regions
-    if len(start_end) == 1:
-        tmp = start_end[0].split('-')
-        start = tmp[0]
-        end = tmp[1]
+    if len(ranges) == 1:
+        (start, end) = _split_range(ranges[0])
         return [DomainRecord(uid, shprd_domain_type, domain_type, start, end, non_contiguous, insertional, circularly_permuted, evalue, ecod_fid, ecod_tgroup, ecod_xgroup, ecod_arch, 1, 1, domain_count)]
 
     # else we have some NC regions
     else:
 
-        total = len(start_end)
-        idx = 1
+        total = len(ranges)
         return_list = []
-        for start_end in start_end:
-            tmp = start_end.split('-')
-            start = tmp[0]
-            end = tmp[1]
+        for (idx, range_string) in enumerate(ranges, start=1):
+            (start, end) = _split_range(range_string)
             return_list.append(DomainRecord(uid, shprd_domain_type, domain_type, start, end, non_contiguous, insertional, circularly_permuted, evalue, ecod_fid, ecod_tgroup, ecod_xgroup, ecod_arch, idx, total, domain_count))
-            idx = idx + 1
 
         return return_list
     
@@ -321,13 +302,15 @@ def read_domainmapper_file(fn, uniprot=False):
     that corresponds to the same 9 elements as defined in the DomainMapper
     output file.
 
-    Note that for 'common' user errors an Exception isn't raised, but the 
-    function prints an error message and exist with status code (1). These
-    scenarios include:
+    If the file cannot be read or parsed a Dommap2shephardException is 
+    raised (the command-line tool catches this, prints the message, and 
+    exits with status code 1). These scenarios include:
 
     1. Input file being missing
-    2. Error in parsing number of lines in the DomainMapper file (suggests
-       this may not be a valid DomainMapper file). 
+    2. A line that does not have the 9 columns of a DomainMapper file 
+       (suggests this may not be a valid DomainMapper file)
+    3. A protein ID that cannot be parsed with the uniprot flag
+    4. A domain record whose values cannot be parsed
 
     Parameters
     ---------------
@@ -349,12 +332,14 @@ def read_domainmapper_file(fn, uniprot=False):
     """
 
     # check file exists and then read it in
-    if not exists(fn):
-        print(f'File [{fn}] could not be found. Exiting...')
-        exit(1)
+    if not exists(fn) or not isfile(fn):
+        raise Dommap2shephardException(f'File [{fn}] could not be found')
 
-    with open(fn,'r') as fh:
-        content = fh.readlines()
+    try:
+        with open(fn, 'r', encoding='utf-8-sig') as fh:
+            content = fh.readlines()
+    except (OSError, UnicodeDecodeError) as e:
+        raise Dommap2shephardException(f'Could not read the file [{fn}] ({e})') from e
 
 
     # set some variables
@@ -374,22 +359,15 @@ def read_domainmapper_file(fn, uniprot=False):
 
         sline = line.strip().split('\t')
 
+        # note line numbers are reported 1-indexed, as a text editor shows them
         if len(sline) != 9:
-            print(f'\nERROR: Could not parse line {idx} of {fn}; implies malformatted DomainMapper file.\n')
-            print(f'Full linew written below for clarity:\n{line}\n')
-            print('Exiting...')
-            exit(1)
-            
-
+            raise Dommap2shephardException(f'Could not parse line {idx + 1} of {fn}; implies malformatted DomainMapper file.\nFull line written below for clarity:\n{line}')
     
         if uniprot is True:
             try:
                 uid = sline[0].split('|')[1]
             except Exception:
-                print(f'Error when parsing protein ID on line {idx} using the --uniprot flag. Expecting IDs of the format xx|UniProt Accession|yy')
-                print(f'Full linew written below for clarity:\n{line}')
-                print('Exiting...')
-                exit(1)                
+                raise Dommap2shephardException(f'Error when parsing protein ID on line {idx + 1} using the --uniprot flag. Expecting IDs of the format xx|UniProt Accession|yy\nFull line written below for clarity:\n{line}')
 
         else:
             uid = sline[0]
@@ -439,7 +417,7 @@ if __name__=="__main__":
         print('   dommap -f input.hmm.out -o mapped_input.hmm.out\n')
         print('Then this output file (mapped_input.hmm.out) can be converted')
         print('to a SHEPHARD-complaint domain file by running:\n')
-        print('   python -f dommap2shephard.py mapped_input.hmm.out -o shprd_domain_mapped_domains.tsv\n')
+        print('   python dommap2shephard.py -f mapped_input.hmm.out -o shprd_domain_mapped_domains.tsv\n')
         print('The resulting shephard domains file maps each domain with the following information\n')
         print('ID               : The ID of the protein associated with the domain')
         print('start            : The position where the domain starts (Where first position in a protein = 1)')
@@ -474,7 +452,7 @@ if __name__=="__main__":
         print('If you have any issues with this script please raise an issue on the SHEPHARD GitHub page!')
         print('Last updated 2022-11-30')
         print('.....................................................')
-        exit(0)
+        sys.exit(0)
 
 
 
@@ -483,7 +461,7 @@ if __name__=="__main__":
     if args.f is None:
         print('ERROR: Please provide an DomainMapper input file')
         print('Exiting...')
-        exit(1)
+        sys.exit(1)
 
     if args.uniprot is True:
         uniprot = True
@@ -496,7 +474,12 @@ if __name__=="__main__":
         outfile = 'shprd_domain_DomainMapper.tsv'
 
     print('Reading input file... ', end='')
-    data = read_domainmapper_file(args.f, uniprot)
+    try:
+        data = read_domainmapper_file(args.f, uniprot)
+    except Dommap2shephardException as e:
+        print(f'\n\nERROR: {e}')
+        print('Exiting...')
+        sys.exit(1)
     print('Done')
 
     print('Writing output file... ', end='')
