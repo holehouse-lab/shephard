@@ -138,7 +138,7 @@ How to write a new API
 ..........................
 APIs (in ``shephard.apis``) connect SHEPHARD to external tools and resources. While each API is different, the existing ones (``metapredict_api``, ``albatross_api`` and the UniProt functions in ``uniprot``) follow a common set of conventions that new APIs should also follow:
 
-* **Name the module** ``<tool>_api.py`` (e.g. ``metapredict_api``), so it cannot clash with the package it wraps, and import it in ``shephard/apis/__init__.py``.
+* **Name the module** ``<tool>_api.py`` (e.g. ``metapredict_api``), so it cannot clash with the package it wraps, and import it in ``src/shephard/apis/__init__.py``.
 * **Never make an external package a hard dependency.** Do not import the external package at the top of the module; instead import it inside a small ``_check_<tool>()`` function that is called at the start of every public function, and which raises an informative ``APIException`` (including the ``pip install`` command) if the package is missing. This keeps ``import shephard.apis`` fast and means SHEPHARD works for people who never use your API.
 * **Take a Proteome (or Protein) as the first argument** and check its type with ``interfaces.interface_tools.check_proteome()`` / ``check_protein()``.
 * **Wrap errors from the external tool** in an ``APIException`` (``raise APIException(...) from e``), so users can rely on ``except ShephardException:``.
@@ -150,7 +150,7 @@ APIs (in ``shephard.apis``) connect SHEPHARD to external tools and resources. Wh
 How to write tests
 ..........................
 
-For any new code added to SHEPHARD, a collection of tests to ensure appropriate behaviour when both valid and invalid data are passed is essential. Tests in SHEPHARD are dealt with using PyTest, and test data (to be read in) can be stored in the ``shephard/data/test_data`` directory, which SHEPHARD provides easy access to via an internal function. As an example, below we walk through how to create a new test for some new hypothetical function defined in ``tools.domain_tools`` that takes in a SHEPHARD domain and returns the domain length.
+For any new code added to SHEPHARD, a collection of tests to ensure appropriate behaviour when both valid and invalid data are passed is essential. Tests in SHEPHARD are dealt with using PyTest, and test data (to be read in) can be stored in the ``src/shephard/data/test_data`` directory, which SHEPHARD provides easy access to via an internal function. As an example, below we walk through how to create a new test for some new hypothetical function defined in ``tools.domain_tools`` that takes in a SHEPHARD domain and returns the domain length.
 
 
 Firstly, we'll define our new function to make this complete transparent
@@ -175,13 +175,13 @@ Firstly, we'll define our new function to make this complete transparent
 	return len(domain)
 
 
-Having defined this function, we move into the directory ``shephard/data/test_data``. We could EITHER create new files for our tests, or take avantage of some of the existing test data. To make things simple and reproducible we'll use two files that already exist:
+Having defined this function, we move into the directory ``src/shephard/data/test_data``. We could EITHER create new files for our tests, or take avantage of some of the existing test data. To make things simple and reproducible we'll use two files that already exist:
 
 * ``testset_1.fasta`` - which contains a set of FASTA files in UniProt format, and 
 
 * ``TS1_domains_idr.tsv`` - where TS1 = testset_1, and is a SHEPHARD-compliant Domains file with a set of IDRs
 
-Having established the data we're going to use for our test, we next need to create a test file. To do this we move into ``shephard/tests/`` and we create a new file called ``test_calculate_domain_lengths.py``. A couple of points - in general we recommend creating new files for any new features added, in part because this makes debugging easier. Secondly, test modules MUST start with the name ``test_``.
+Having established the data we're going to use for our test, we next need to create a test file. To do this we move into ``src/shephard/tests/`` and we create a new file called ``test_calculate_domain_lengths.py``. A couple of points - in general we recommend creating new files for any new features added, in part because this makes debugging easier. Secondly, test modules MUST start with the name ``test_``.
 
 Once we've created our new file (``test_calculate_domain_lengths.py``) we next are going to create a function that tests our function, and put the following code in that function.
 

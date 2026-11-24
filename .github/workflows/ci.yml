@@ -36,7 +36,7 @@ jobs:
           python -m pip install -e ".[test]"
 
       - name: Run test suite
-        run: pytest -v --cov=shephard --cov-report=xml shephard/tests/
+        run: pytest -v --cov=shephard --cov-report=xml src/shephard/tests/
 
       - name: Upload coverage to Codecov
         if: ${{ matrix.python-version == '3.12' && matrix.os == 'ubuntu-latest' }}

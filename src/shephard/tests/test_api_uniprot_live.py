@@ -5,7 +5,7 @@ These tests are SKIPPED by default, because they need network access and
 because they assert on data that UniProt can legitimately change between
 releases. Run them with:
 
-    SHEPHARD_TEST_NETWORK=1 pytest shephard/tests/test_api_uniprot_live.py
+    SHEPHARD_TEST_NETWORK=1 pytest src/shephard/tests/test_api_uniprot_live.py
 
 They are worth running before a release, since they are the only check that
 our understanding of the UniProt REST API still matches reality - the offline

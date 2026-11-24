@@ -12,7 +12,7 @@ from shephard.proteome import Proteome
 
 
 # Generate _version.py if missing and in the Read the Docs environment
-if os.getenv("READTHEDOCS") == "True" and not os.path.isfile('../shephard/_version.py'):   
+if os.getenv("READTHEDOCS") == "True" and not os.path.isfile('../src/shephard/_version.py'):   
     import versioningit            
     __version__ = versioningit.get_version('../')
 else:

@@ -64,7 +64,7 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 namespaces = true
-where = ["."]
+where = ["src"]
 include = ["shephard", "shephard.*"]  # Discover all sub-packages inside the main package
 
 [tool.setuptools.package-data]
@@ -77,14 +77,14 @@ shephard = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["shephard/tests"]
+testpaths = ["src/shephard/tests"]
 
 [tool.coverage.run]
 omit = [
     # the tests themselves
     "*/tests/*",
     # the versioningit-generated file
-    "shephard/_version.py",
+    "src/shephard/_version.py",
 ]
 
 # tox configuration - lets the full test suite be run against every supported
@@ -129,4 +129,4 @@ match = ["*"]
 default-tag = "1.0.0"
 
 [tool.versioningit.write]
-file = "shephard/_version.py"
+file = "src/shephard/_version.py"
