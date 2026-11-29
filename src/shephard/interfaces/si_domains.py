@@ -8,12 +8,29 @@ Contact: (alex.holehouse@wustl.edu, g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
 
-from . import interface_tools 
+import os
+from collections.abc import Iterable
+from typing import Any, TYPE_CHECKING, TypeAlias
+
+from . import interface_tools
+from shephard import general_utilities
 from shephard.exceptions import InterfaceException, ProteinException, DomainException
 import shephard.exceptions as shephard_exceptions
 
+if TYPE_CHECKING:
+    from shephard.domain import Domain
+    from shephard.proteome import Proteome
+
 MAX_BAD_COUNT  = 10
+
+# a domains dictionary, as read from a SHEPHARD Domains file and as taken by
+# the add_*_from_dictionary() functions: maps a unique_ID to a list of domain
+# dictionaries, each with the keys 'start' (int), 'end' (int), 'domain_type'
+# (str) and, optionally, 'attributes' (a dictionary of attribute name:value
+# pairs)
+DomainsDictionary: TypeAlias = dict[str, list[dict[str, Any]]]
 
 class _DomainsInterface:
 
@@ -24,7 +41,7 @@ class _DomainsInterface:
     
     """
 
-    def __init__(self, filename, delimiter='\t', skip_bad=True, preauthorized_uids=None):
+    def __init__(self, filename: str | os.PathLike[str], delimiter: str = '\t', skip_bad: bool = True, preauthorized_uids: Iterable[str] | None = None) -> None:
         r"""
         Expect files of the following format:
 
@@ -82,7 +99,11 @@ class _DomainsInterface:
 
         # number of lines skipped because their unique_ID was not preauthorized
         # (used to warn when a file matches nothing in the Proteome)
-        self.n_unmatched = 0
+        self.n_unmatched: int = 0
+
+        # number of lines whose unique_ID WAS preauthorized, whether or not
+        # the rest of the line could then be parsed
+        self.n_matched: int = 0
 
         interface_tools.validate_delimiter(delimiter, 'reading a domains file')
 
@@ -92,7 +113,7 @@ class _DomainsInterface:
         if preauthorized_uids is not None:
             preauthorized_uids = set(preauthorized_uids)
 
-        ID2domain = {}
+        ID2domain: DomainsDictionary = {}
 
         linecount = 0
         for line in content:
@@ -105,8 +126,16 @@ class _DomainsInterface:
 
             sline = interface_tools.split_line(line, delimiter)
 
+            # a line holding nothing but delimiters (e.g. a blank row in a
+            # spreadsheet export) is a blank line
+            if len(sline) == 0:
+                continue
+
             try:
                 unique_ID = sline[0].strip()
+
+                if len(unique_ID) == 0:
+                    raise InterfaceException('unique_ID (column 1) is empty')
 
                 # check if UID associated with this line is found in the
                 # preauthorized list. If not, skip this line
@@ -114,11 +143,10 @@ class _DomainsInterface:
                     self.n_unmatched = self.n_unmatched + 1
                     continue
 
-                if len(unique_ID) == 0:
-                    raise InterfaceException('unique_ID (column 1) is empty')
+                self.n_matched = self.n_matched + 1
 
-                start = int(sline[1].strip())
-                end = int(sline[2].strip())
+                start = general_utilities.cast_position(sline[1], InterfaceException, name='start (column 2)')
+                end = general_utilities.cast_position(sline[2], InterfaceException, name='end (column 3)')
                 domain_type = sline[3].strip()
 
                 if len(domain_type) == 0:
@@ -148,7 +176,7 @@ class _DomainsInterface:
             else:
                 ID2domain[unique_ID] =[{'start':start, 'end':end, 'domain_type':domain_type, 'attributes':attributes}]
 
-        self.data = ID2domain
+        self.data: DomainsDictionary = ID2domain
 
 
 
@@ -161,7 +189,7 @@ class _DomainsInterface:
 
 ## ------------------------------------------------------------------------
 ##
-def add_domains_from_file(proteome, filename, delimiter='\t', autoname=False, return_dictionary=False, safe=True, skip_bad=True, verbose=True):
+def add_domains_from_file(proteome: Proteome, filename: str | os.PathLike[str], delimiter: str = '\t', autoname: bool = False, return_dictionary: bool = False, safe: bool = True, skip_bad: bool = True, verbose: bool = True) -> DomainsDictionary | None:
     r"""
     Function that takes a correctly formatted shephard 'domains' file and 
     reads all domains into the passed Proteome.
@@ -267,7 +295,7 @@ def add_domains_from_file(proteome, filename, delimiter='\t', autoname=False, re
                                           skip_bad=skip_bad,
                                           preauthorized_uids = proteome.proteins)
 
-    interface_tools.warn_if_nothing_matched(domains_interface.n_unmatched, len(domains_interface.data), filename, verbose)
+    interface_tools.warn_if_nothing_matched(domains_interface.n_unmatched, domains_interface.n_matched, filename, verbose)
 
     if return_dictionary:
         return domains_interface.data
@@ -276,11 +304,15 @@ def add_domains_from_file(proteome, filename, delimiter='\t', autoname=False, re
     # DomainsInterface parser
     add_domains_from_dictionary(proteome, domains_interface.data, autoname=autoname, safe=safe, verbose=verbose)
 
+    # explicit, because the function returns a dictionary when return_dictionary
+    # is True
+    return None
+
 
 
 ## ------------------------------------------------------------------------
 ##
-def add_domains_from_dictionary(proteome, domain_dictionary, autoname=False, safe=True, verbose=True):
+def add_domains_from_dictionary(proteome: Proteome, domain_dictionary: DomainsDictionary, autoname: bool = False, safe: bool = True, verbose: bool = True) -> None:
     """
     Function that takes a correctly formatted Domains dictionary and will add 
     those domains to the proteins in the Proteome.
@@ -361,6 +393,11 @@ def add_domains_from_dictionary(proteome, domain_dictionary, autoname=False, saf
 
     # iterate the (typically smaller) dictionary rather than every protein
     # in the proteome; protein() is an O(1) dict lookup
+    # the names of the Domains each protein had before this call, so the
+    # Domains it adds can be removed again if a later Domain cannot be added
+    # (see below)
+    domain_names_before: dict[str, set[str]] = {}
+
     for unique_ID in domain_dictionary:
 
         protein = proteome.protein(unique_ID, safe=False)
@@ -376,21 +413,39 @@ def add_domains_from_dictionary(proteome, domain_dictionary, autoname=False, saf
 
             # try and add the domain...
             try:
+                if protein.unique_ID not in domain_names_before:
+                    domain_names_before[protein.unique_ID] = set(protein.domain_names)
+
                 protein.add_domain(start, end, domain_type, attributes=ad, safe=safe, autoname=autoname)
             except (ProteinException, DomainException) as e:
 
                 msg=f'- skipping domain at {start}-{end} on {protein}'
                 if safe:
+
+                    # remove the Domains this call has already added, so a Domain
+                    # that cannot be added part-way through does not leave the 
+                    # Proteome half-annotated (re-running after fixing the problem
+                    # would otherwise fail, because the earlier Domains already 
+                    # exist). With safe=True no existing Domain can have been 
+                    # over-written, so every Domain a protein did not have before
+                    # was added by this call
+                    for annotated_unique_ID in domain_names_before:
+                        annotated_protein = proteome.protein(annotated_unique_ID)
+                        for domain_name in annotated_protein.domain_names:
+                            if domain_name not in domain_names_before[annotated_unique_ID]:
+                                annotated_protein.remove_domain(annotated_protein.domain(domain_name))
+
+                    msg=f'- unable to add domain at {start}-{end} on {protein} (no domains were added)'
                     shephard_exceptions.print_and_raise_error(msg, e)
                 else:
                     if verbose:
-                        shephard_exceptions.print_warning(msg)
+                        shephard_exceptions.print_warning(f'{msg}: {e}')
                     continue
                 
 
 ## ------------------------------------------------------------------------
 ##               
-def add_domain_attributes_from_file(proteome, filename, delimiter='\t', safe=True, add_new=True, skip_bad=True, verbose=True):
+def add_domain_attributes_from_file(proteome: Proteome, filename: str | os.PathLike[str], delimiter: str = '\t', safe: bool = True, add_new: bool = True, skip_bad: bool = True, verbose: bool = True) -> None:
     r"""
     Function that takes a correctly formatted 'domain' files and reads 
     all domain attributes adding them to domains in the passed proteome, 
@@ -472,7 +527,7 @@ def add_domain_attributes_from_file(proteome, filename, delimiter='\t', safe=Tru
                                           skip_bad=skip_bad,
                                           preauthorized_uids=proteome.proteins)
 
-    interface_tools.warn_if_nothing_matched(domains_interface.n_unmatched, len(domains_interface.data), filename, verbose)
+    interface_tools.warn_if_nothing_matched(domains_interface.n_unmatched, domains_interface.n_matched, filename, verbose)
 
     # finally add the domains from the dictionary generated by the DomainsInterface parser
     add_domain_attributes_from_dictionary(proteome, 
@@ -483,7 +538,7 @@ def add_domain_attributes_from_file(proteome, filename, delimiter='\t', safe=Tru
 
 ## ------------------------------------------------------------------------
 ##
-def add_domain_attributes_from_dictionary(proteome, domain_dictionary, add_new=True, safe=True, verbose=True):
+def add_domain_attributes_from_dictionary(proteome: Proteome, domain_dictionary: DomainsDictionary, add_new: bool = True, safe: bool = True, verbose: bool = True) -> None:
     """
     Function that takes a correctly formatted Domains dictionary and will 
     add those associated attributes domains to the proteins in the Proteome.
@@ -569,10 +624,12 @@ def add_domain_attributes_from_dictionary(proteome, domain_dictionary, add_new=T
             # iterate new domains
             for new_domain in domain_dictionary[unique_ID]:
 
-                try:
-                    new_domain_ID = f"{new_domain['domain_type']}_{int(new_domain['start'])}_{int(new_domain['end'])}"
-                except (TypeError, ValueError):
-                    raise InterfaceException(f"add_domain_attributes_from_dictionary (si_domains): start and end must be integers, but got start=[{new_domain['start']}] and end=[{new_domain['end']}] for unique_ID [{unique_ID}]")
+                # note we use cast_position (rather than int) so a non-integer 
+                # start or end raises, rather than being truncated and the 
+                # attributes being added to the wrong Domain
+                new_start = general_utilities.cast_position(new_domain['start'], InterfaceException, name=f'add_domain_attributes_from_dictionary (si_domains): Domain start for unique_ID [{unique_ID}]')
+                new_end = general_utilities.cast_position(new_domain['end'], InterfaceException, name=f'add_domain_attributes_from_dictionary (si_domains): Domain end for unique_ID [{unique_ID}]')
+                new_domain_ID = f"{new_domain['domain_type']}_{new_start}_{new_end}"
 
                 # check if domain is in local domain by ID
                 if new_domain_ID in local_domain_dict:
@@ -591,7 +648,7 @@ def add_domain_attributes_from_dictionary(proteome, domain_dictionary, add_new=T
                                 shephard_exceptions.print_and_raise_error(msg, e)
                             else:
                                 if verbose:
-                                    shephard_exceptions.print_warning(msg)
+                                    shephard_exceptions.print_warning(f'{msg}: {e}')
                                 continue
 
                     # move on to next new domain
@@ -604,6 +661,15 @@ def add_domain_attributes_from_dictionary(proteome, domain_dictionary, add_new=T
                     # try and add the domain...
                     try:
                         proteome.protein(unique_ID).add_domain(new_domain['start'], new_domain['end'], new_domain['domain_type'], attributes=ad, safe=safe)
+
+                        # record the new Domain, so a later entry for the same 
+                        # Domain adds its attributes to it. Without this the later
+                        # entry is treated as new again, which raises with 
+                        # safe=True and replaces the Domain (losing the attributes
+                        # from this entry) with safe=False
+                        added_domain = proteome.protein(unique_ID).domain(new_domain_ID, safe=False)
+                        if added_domain is not None:
+                            local_domain_dict[new_domain_ID] = added_domain
                     except (ProteinException, DomainException) as e:
 
                         msg=f"- skipping domain at {new_domain['start']}-{new_domain['end']} on {proteome.protein(unique_ID)}"
@@ -611,14 +677,14 @@ def add_domain_attributes_from_dictionary(proteome, domain_dictionary, add_new=T
                             shephard_exceptions.print_and_raise_error(msg, e)
                         else:
                             if verbose:
-                                shephard_exceptions.print_warning(msg)
+                                shephard_exceptions.print_warning(f'{msg}: {e}')
                             continue
 
 
     
 ## ------------------------------------------------------------------------
 ##
-def write_domains(proteome, filename, delimiter='\t', domain_types=None):
+def write_domains(proteome: Proteome, filename: str | os.PathLike[str], delimiter: str = '\t', domain_types: list[str] | None = None) -> None:
     r"""
     Function that writes out domains to a SHEPHARD domains file. Note that
     attributes are converted to a string, which for simple attributes is 
@@ -679,7 +745,7 @@ def write_domains(proteome, filename, delimiter='\t', domain_types=None):
 
 ## ------------------------------------------------------------------------
 ##
-def write_domains_from_list(domain_list, filename, delimiter='\t'):
+def write_domains_from_list(domain_list: Iterable[Domain], filename: str | os.PathLike[str], delimiter: str = '\t') -> None:
     r"""
     Function that writes out domains to a SHEPHARD domains file from a list
     of Domain objects. 
@@ -712,6 +778,10 @@ def write_domains_from_list(domain_list, filename, delimiter='\t'):
     interface_tools.validate_delimiter(delimiter, 'write_domains_from_list (si_domains)')
     interface_tools.check_output_file(filename, 'write_domains_from_list (si_domains)')
 
+    # note this also converts a generator to a list, since we pass over the
+    # Domains twice
+    domain_list = interface_tools.as_list(domain_list, 'write_domains_from_list (si_domains)', 'Domain objects')
+
     # first check if items in the list are Domain objects
     for d in domain_list:
         interface_tools.check_domain(d, 'write_domains_from_list')
@@ -727,7 +797,7 @@ def write_domains_from_list(domain_list, filename, delimiter='\t'):
 
 ## ------------------------------------------------------------------------
 ##
-def __build_domain_line(d, delimiter):
+def __build_domain_line(d: Domain, delimiter: str) -> str:
     """
     Internal function that takes a Domain object and returns a line that can
     be written to a Domains file. This is called internally by functions that

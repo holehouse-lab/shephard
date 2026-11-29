@@ -6,8 +6,15 @@
 ##
 
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 from shephard.exceptions import APIException, ProteinException, DomainException
 from shephard.interfaces import interface_tools
+
+if TYPE_CHECKING:
+    from shephard.proteome import Proteome
 
 ## Note sparrow (the package in which ALBATROSS is implemented) is NOT imported
 ## here. Importing sparrow pulls in PyTorch, which is slow, so it is imported
@@ -15,12 +22,12 @@ from shephard.interfaces import interface_tools
 ## module is therefore always fast and safe. batch_predict is set to None if
 ## sparrow is not installed.
 _NOT_LOADED = object()
-batch_predict = _NOT_LOADED
+batch_predict: Any = _NOT_LOADED
 
 
 ## ------------------------------------------------------------------------
 ##
-def _check_sparrow():
+def _check_sparrow() -> None:
     """
     Internal function that imports sparrow (if it has not been imported 
     already) and ensures it is installed. Called at the top of every public
@@ -36,11 +43,18 @@ def _check_sparrow():
     global batch_predict
 
     if batch_predict is _NOT_LOADED:
+        # sparrow renamed the batch_predict module to batch_predictor (the old
+        # name is deprecated and will be removed), so we try the new name 
+        # first and fall back to the old one for older versions of sparrow
         try:
-            from sparrow.predictors.batch_predict import batch_predict as _batch_predict
+            from sparrow.predictors.batch_predictor import batch_predict as _batch_predict
             batch_predict = _batch_predict
         except ModuleNotFoundError:
-            batch_predict = None
+            try:
+                from sparrow.predictors.batch_predict import batch_predict as _batch_predict
+                batch_predict = _batch_predict
+            except ModuleNotFoundError:
+                batch_predict = None
 
     if batch_predict is None:
         raise APIException('Unable to import sparrow (the package where ALBATROSS is implemented).\nTo use ALBATROSS, make sure sparrow is installed. This can be done as follows:\n\npip install git+https://git@github.com/idptools/sparrow.git')
@@ -48,7 +62,37 @@ def _check_sparrow():
 
 ## ------------------------------------------------------------------------
 ##
-def _predict_dimensions(uid2seq, gpuid, show_progress_bar):
+def _check_attribute_names(rg_name: str, re_name: str) -> None:
+    """
+    INTERNAL FUNCTION (not for public API use)
+
+    Checks the two attribute names are different. If they are the same the
+    end-to-end distance would be written over the radius of gyration (with
+    safe=False), or every protein would be given the radius of gyration 
+    before the end-to-end distance then failed to be added (with safe=True).
+
+    Parameters
+    -----------------
+    rg_name : str
+        Name of the attribute the radius of gyration is stored under.
+
+    re_name : str
+        Name of the attribute the end-to-end distance is stored under.
+
+    Returns
+    -----------------
+    None
+        No return type, but raises an APIException if the names match.
+
+    """
+
+    if rg_name == re_name:
+        raise APIException(f'rg_name and re_name must be different, but both are [{rg_name}]; nothing has been added')
+
+
+## ------------------------------------------------------------------------
+##
+def _predict_dimensions(uid2seq: dict[str, str], gpuid: int, show_progress_bar: bool) -> tuple[dict[str, Any], dict[str, Any]]:
     """
     Internal function that predicts rg and re for every sequence in uid2seq,
     re-raising any error from sparrow as an APIException.
@@ -85,13 +129,13 @@ def _predict_dimensions(uid2seq, gpuid, show_progress_bar):
     
 ## ------------------------------------------------------------------------
 ##
-def annotate_proteome_with_dimensions(proteome,                                        
-                                      rg_name = 'rg',
-                                      re_name = 're',
-                                      gpuid=00,
-                                      show_progress_bar=True,
-                                      batch_mode=None,
-                                      safe=True):
+def annotate_proteome_with_dimensions(proteome: Proteome,
+                                      rg_name: str = 'rg',
+                                      re_name: str = 're',
+                                      gpuid: int = 00,
+                                      show_progress_bar: bool = True,
+                                      batch_mode: None = None,
+                                      safe: bool = True) -> None:
     """
     Function that annotates a proteome with it's predicted radius
     of gyration (rg) and end-to-end distance (re) for every protein.
@@ -150,6 +194,7 @@ def annotate_proteome_with_dimensions(proteome,
 
     _check_sparrow()
     interface_tools.check_proteome(proteome, 'annotate_proteome_with_dimensions (albatross_api)')
+    _check_attribute_names(rg_name, re_name)
 
     uid2seq = {}
     for p in proteome:
@@ -177,14 +222,14 @@ def annotate_proteome_with_dimensions(proteome,
         
 ## ------------------------------------------------------------------------
 ##
-def annotate_domains_with_dimensions(proteome,
-                                     domain_type,
-                                     rg_name = 'rg',
-                                     re_name = 're',
-                                     gpuid=00,
-                                     show_progress_bar=True,
-                                     batch_mode=None,
-                                     safe=True):
+def annotate_domains_with_dimensions(proteome: Proteome,
+                                     domain_type: str,
+                                     rg_name: str = 'rg',
+                                     re_name: str = 're',
+                                     gpuid: int = 00,
+                                     show_progress_bar: bool = True,
+                                     batch_mode: None = None,
+                                     safe: bool = True) -> None:
     """
     Function that annotates every domain matching the domain_name in
     a proteome with it's predicted radius of gyration (rg) and end-to-end
@@ -247,6 +292,7 @@ def annotate_domains_with_dimensions(proteome,
 
     _check_sparrow()
     interface_tools.check_proteome(proteome, 'annotate_domains_with_dimensions (albatross_api)')
+    _check_attribute_names(rg_name, re_name)
 
     # build the dictionary of keys to sequences. Note we key on the position of the
     # domain in the list rather than on unique_ID + domain_name; domain names are

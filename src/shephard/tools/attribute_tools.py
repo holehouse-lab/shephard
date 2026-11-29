@@ -1,4 +1,16 @@
-def cast_attributes(obj, include=None, exclude=None, cast_type=float, skip_failed=False):
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from shephard.domain import Domain
+    from shephard.protein import Protein
+    from shephard.proteome import Proteome
+    from shephard.site import Site
+    from shephard.track import Track
+
+
+def cast_attributes(obj: Proteome | Protein | Domain | Site | Track, include: str | list[str] | None = None, exclude: str | list[str] | None = None, cast_type: type[Any] = float, skip_failed: bool = False) -> None:
     """
     Function which takes a SHEPHARD object with attributes and then casts 
     key associated with the attributes to the type defined by cast_type.
@@ -72,41 +84,28 @@ def cast_attributes(obj, include=None, exclude=None, cast_type=float, skip_faile
     if not hasattr(obj, 'attributes'):
         raise ValueError('Passed object does not have attributes')
 
-    # if neither include or exclude are defined, means we cast
-    # everything
-    if len(include) == 0 and len(exclude) == 0:
-        exclude_override = True
-    else:
-        exclude_override = False
-        
-    # if we had attributes keys to explicitly include 
+    # work out which attributes are being cast. Note if neither include nor
+    # exclude is defined we cast everything
     if len(include) > 0:
-        for a in include:
-            if a in obj.attributes:
-                try:
-                    # we are just overwriting the attribute in the obj after casting it
-                    obj.add_attribute(a, cast_type(obj.attribute(a)), safe=False)
-                    
-                except (ValueError, TypeError) as e:
-                    if skip_failed:
-                        continue
-                    else:
-                        print(f'Failed to cast attribute: {a}')
-                        raise e
+        names_to_cast = [a for a in include if a in obj.attributes]
+    else:
+        names_to_cast = [a for a in obj.attributes if a not in exclude]
 
-    # if we had attributes keys to explicitly exclude (note the default behavior
-    # is to cast everything)
-    if len(exclude) > 0 or exclude_override:
-        for a in obj.attributes:
-            if a not in exclude:
-                try:
-                    # we are just overwriting the attribute in the obj after casting it
-                    obj.add_attribute(a, cast_type(obj.attribute(a)), safe=False)
-                    
-                except (ValueError, TypeError) as e:
-                    if skip_failed:
-                        continue
-                    else:
-                        print(f'Failed to cast attribute: {a}')
-                        raise e
-                    
+    # cast every value BEFORE changing anything, so if a cast fails (and
+    # skip_failed is False) the object is left exactly as it was rather 
+    # than with only some of its attributes cast. Note OverflowError is 
+    # what (e.g.) int(float('inf')) raises
+    cast_values = {}
+    for a in names_to_cast:
+        try:
+            cast_values[a] = cast_type(obj.attribute(a))
+        except (ValueError, TypeError, OverflowError) as e:
+            if skip_failed:
+                continue
+            else:
+                print(f'Failed to cast attribute: {a}')
+                raise e
+
+    # we are just overwriting the attributes in the obj after casting them
+    for a in cast_values:
+        obj.add_attribute(a, cast_values[a], safe=False)

@@ -8,15 +8,33 @@ Contact: (alex.holehouse@wustl.edu, g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable
+from typing import Any, TYPE_CHECKING, TypeAlias
+
 from . import interface_tools 
+from shephard import general_utilities
 import shephard.exceptions as shephard_exceptions
 from shephard.exceptions import InterfaceException, ProteinException, SiteException
 
+if TYPE_CHECKING:
+    from shephard.proteome import Proteome
+    from shephard.site import Site
+
 MAX_BAD_COUNT  = 10
+
+# a sites dictionary, as read from a SHEPHARD Sites file and as taken by
+# add_sites_from_dictionary(): maps a unique_ID to a list of site
+# dictionaries, each with the keys 'position' (int), 'site_type' (str),
+# 'symbol' (str or None), 'value' (float or None) and, optionally,
+# 'attributes' (a dictionary of attribute name:value pairs)
+SitesDictionary: TypeAlias = dict[str, list[dict[str, Any]]]
 
 class _SitesInterface:
 
-    def __init__(self, filename, delimiter='\t', skip_bad=True, preauthorized_uids=None):
+    def __init__(self, filename: str | os.PathLike[str], delimiter: str = '\t', skip_bad: bool = True, preauthorized_uids: Iterable[str] | None = None) -> None:
         """
         Expect files of the following format:
         
@@ -63,7 +81,11 @@ class _SitesInterface:
 
         # number of lines skipped because their unique_ID was not preauthorized
         # (used to warn when a file matches nothing in the Proteome)
-        self.n_unmatched = 0
+        self.n_unmatched: int = 0
+
+        # number of lines whose unique_ID WAS preauthorized, whether or not
+        # the rest of the line could then be parsed
+        self.n_matched: int = 0
 
         interface_tools.validate_delimiter(delimiter, 'reading a sites file')
 
@@ -73,7 +95,7 @@ class _SitesInterface:
         if preauthorized_uids is not None:
             preauthorized_uids = set(preauthorized_uids)
 
-        ID2site = {}
+        ID2site: SitesDictionary = {}
         
         linecount=0
         for line in content:
@@ -86,8 +108,16 @@ class _SitesInterface:
 
             sline = interface_tools.split_line(line, delimiter)
 
+            # a line holding nothing but delimiters (e.g. a blank row in a
+            # spreadsheet export) is a blank line
+            if len(sline) == 0:
+                continue
+
             try:
                 unique_ID = sline[0].strip()
+
+                if len(unique_ID) == 0:
+                    raise InterfaceException('unique_ID (column 1) is empty')
 
                 # check if UID associated with this line is found in the
                 # preauthorized list. If  not then skip this line
@@ -95,10 +125,9 @@ class _SitesInterface:
                     self.n_unmatched = self.n_unmatched + 1
                     continue
 
-                if len(unique_ID) == 0:
-                    raise InterfaceException('unique_ID (column 1) is empty')
+                self.n_matched = self.n_matched + 1
                 
-                position = int(sline[1].strip())
+                position = general_utilities.cast_position(sline[1], InterfaceException, name='position (column 2)')
                 site_type = sline[2].strip()
 
                 if len(site_type) == 0:
@@ -123,7 +152,7 @@ class _SitesInterface:
                 if tmp == 'None':
                     value = None
                 else:
-                    value = float(tmp)
+                    value = interface_tools.parse_float(tmp)
 
                 # if there's more, parse the attribute dictionary entries. Note this
                 # sits INSIDE the try/except so a malformed attribute is covered by
@@ -148,7 +177,7 @@ class _SitesInterface:
             else:
                 ID2site[unique_ID] =[{'position':position, 'site_type':site_type, 'symbol':symbol, 'value':value, 'attributes':attributes}]
 
-        self.data = ID2site
+        self.data: SitesDictionary = ID2site
 
 
 
@@ -161,7 +190,7 @@ class _SitesInterface:
 
 ## ------------------------------------------------------------------------
 ##
-def add_sites_from_file(proteome, filename, delimiter='\t', return_dictionary=False, safe=True, skip_bad=True, verbose=True):
+def add_sites_from_file(proteome: Proteome, filename: str | os.PathLike[str], delimiter: str = '\t', return_dictionary: bool = False, safe: bool = True, skip_bad: bool = True, verbose: bool = True) -> SitesDictionary | None:
     r"""
     Function that provides the user-facing interface for reading correctly 
     configured SHEPHARD sites files and adding those sites to the proteins 
@@ -243,7 +272,7 @@ def add_sites_from_file(proteome, filename, delimiter='\t', return_dictionary=Fa
                                       skip_bad=skip_bad,
                                       preauthorized_uids = proteome.proteins)
 
-    interface_tools.warn_if_nothing_matched(sites_interface.n_unmatched, len(sites_interface.data), filename, verbose)
+    interface_tools.warn_if_nothing_matched(sites_interface.n_unmatched, sites_interface.n_matched, filename, verbose)
 
     if return_dictionary:
         return sites_interface.data
@@ -253,11 +282,15 @@ def add_sites_from_file(proteome, filename, delimiter='\t', return_dictionary=Fa
     # SitesInterface parser
     add_sites_from_dictionary(proteome, sites_interface.data, safe, verbose)
 
+    # explicit, because the function returns a dictionary when return_dictionary
+    # is True
+    return None
+
 
 
 ## ------------------------------------------------------------------------
 ##
-def add_sites_from_dictionary(proteome, sites_dictionary, safe=True, verbose=False):
+def add_sites_from_dictionary(proteome: Proteome, sites_dictionary: SitesDictionary, safe: bool = True, verbose: bool = False) -> None:
     """
     Function that takes a correctly formatted Sites dictionary and will add 
     those Sites to the proteins in the Proteome.
@@ -325,6 +358,10 @@ def add_sites_from_dictionary(proteome, sites_dictionary, safe=True, verbose=Fal
 
     # iterate the (typically smaller) dictionary rather than every protein
     # in the proteome; protein() is an O(1) dict lookup
+    # the Sites added by this call, so they can be removed again if a later
+    # Site cannot be added (see below)
+    added_sites: list[Site] = []
+
     for unique_ID in sites_dictionary:
 
         protein = proteome.protein(unique_ID, safe=False)
@@ -343,21 +380,34 @@ def add_sites_from_dictionary(proteome, sites_dictionary, safe=True, verbose=Fal
             try:
                 protein.add_site(position, site_type, symbol, value, attributes = ad)
 
+                # the new Site is the last one at its position
+                added_sites.append(protein.site(position)[-1])
+
 
             except (ProteinException, SiteException) as e:
                 msg=f'- skipping site {site_type} at {position} on {protein}'
                 if safe:
+
+                    # remove the Sites this call has already added, so a Site that
+                    # cannot be added part-way through does not leave the Proteome
+                    # half-annotated. This matters because Sites are not unique: 
+                    # re-running after fixing the problem would otherwise add the 
+                    # earlier Sites a second time
+                    for added_site in added_sites:
+                        added_site.protein.remove_site(added_site)
+
+                    msg=f'- unable to add site {site_type} at {position} on {protein} (no sites were added)'
                     shephard_exceptions.print_and_raise_error(msg, e)
                 else:
                     if verbose:
-                        shephard_exceptions.print_warning(msg)
+                        shephard_exceptions.print_warning(f'{msg}: {e}')
                     continue
   
 
                   
 ## ------------------------------------------------------------------------
 ##
-def write_sites(proteome, filename, delimiter='\t', site_types=None):
+def write_sites(proteome: Proteome, filename: str | os.PathLike[str], delimiter: str = '\t', site_types: list[str] | None = None) -> None:
     r"""
     Function that writes out sites to file in a standardized format. Note 
     that attributes are converted to a string, which for simple attributes 
@@ -423,7 +473,7 @@ def write_sites(proteome, filename, delimiter='\t', site_types=None):
 
 ## ------------------------------------------------------------------------
 ##
-def write_sites_from_list(site_list, filename, delimiter='\t'):
+def write_sites_from_list(site_list: Iterable[Site], filename: str | os.PathLike[str], delimiter: str = '\t') -> None:
     r"""
     Function that writes out sites to a SHEPHARD sites file from a list
     of Site objects. 
@@ -456,6 +506,10 @@ def write_sites_from_list(site_list, filename, delimiter='\t'):
     interface_tools.validate_delimiter(delimiter, 'write_sites_from_list (si_sites)')
     interface_tools.check_output_file(filename, 'write_sites_from_list (si_sites)')
 
+    # note this also converts a generator to a list, since we pass over the
+    # Sites twice
+    site_list = interface_tools.as_list(site_list, 'write_sites_from_list (si_sites)', 'Site objects')
+
     # first check if items in the list are site objects
     for s in site_list:
         interface_tools.check_site(s, 'write_sites_from_list')
@@ -476,7 +530,7 @@ def write_sites_from_list(site_list, filename, delimiter='\t'):
 
 ## ------------------------------------------------------------------------
 ##
-def __build_site_line(s, delimiter):
+def __build_site_line(s: Site, delimiter: str) -> str:
     """
     Internal function that takes a Site object and returns a line that can
     be written to a Sites file. This is called internally by functions that

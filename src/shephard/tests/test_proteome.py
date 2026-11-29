@@ -75,9 +75,9 @@ def test_protein(TS1_domains2_sites):
     # check we corretly access a valid protein
 
     # get sequence
-    len(TS1_domains2_sites.protein('O00629')) == 521
-    len(TS1_domains2_sites.protein('O00629').domains) == 2
-    len(TS1_domains2_sites.protein('O00629').sites) == 16
+    assert len(TS1_domains2_sites.protein('O00629')) == 521
+    assert len(TS1_domains2_sites.protein('O00629').domains) == 2
+    assert len(TS1_domains2_sites.protein('O00629').sites) == 16
 
 def test_add_protein():
 

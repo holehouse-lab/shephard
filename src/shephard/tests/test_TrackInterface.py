@@ -34,10 +34,10 @@ def test_mode_keyword():
 
     # check we can read everything using default
     SI = TracksInterface(test_file_name, mode='values')
-    SI.data['O00470'][0]['track_data'][0] == 1.504
+    assert SI.data['O00470'][0]['track_data'][0] == 1.504
 
     SI = TracksInterface(test_file_name, mode='symbols')
-    SI.data['O00470'][0]['track_data'][0] == "1.504"
+    assert SI.data['O00470'][0]['track_data'][0] == "1.504"
     
 
     with pytest.raises(InterfaceException):

@@ -1,5 +1,5 @@
 # dommap2shephard
-##### Last updated 2022-12-01
+##### Last updated 2026-11-29
 
 ## About
 `dommap2shephard.py` is a Python script for converting output files from [DomainMapper](https://github.com/FriedLabJHU/DomainMapper) to a SHEPHARD-compliant [Domains file](https://shephard.readthedocs.io/en/latest/shephard_file_types.html#domain-files). 
@@ -57,9 +57,9 @@ After this, we move into the Domain attributes. This is where most of the useful
 11. `ECOD_T_group` – ECOD T group name - string defining a protein group based on topology name.
 12. `ECOD_X_group` – ECOD X group name - string defining a protein group based on similar structure but lack convincing evidence for bona fide homology
 13. `ECOD_architecture` – ECOD architecture string
-14. `domain_index` – For non_contigous domains, this string is of format X_of_Y where X is the current index and Y is the total number of non_contigous domains. For 'normal' domains that are contigous this is just 1_of_1
-15. `domain_count` - The Y described in the domain index above (i.e. how many separate records parts are associated with the underlying biological domain that this SHEPHARD domain object is associated with). Will be 1 most of the time, but for non-contiguous domains will report the number of non-contigous segments. 
-16. `domain_unique_string` - A unique string that defines this domain for easy external referencing. The string has the format: `<UID>_domain_<domain_count>_<domain_type>_idx_<start>_<end>_<domain_index>`, e.g. this might look like `P04147_domain_1_RRM_1_idx_38_115_1_of_1`.
+14. `domain_index` – String of format X_of_Y, where Y is the number of contiguous segments that make up the domain and X is the index of this segment. Each segment of a non-contiguous domain gets its own line (and so its own SHEPHARD Domain). For 'normal' domains that are contiguous this is just 1_of_1.
+15. `domain_count` - The number of this domain within its protein, counting from 1 in the order the domains appear in the DomainMapper file. This is the same X used in the `DomainMapper_X` domain type, so all the segments of a non-contiguous domain share one `domain_count`. Note this is *not* the number of segments in the domain - that is the Y in `domain_index`.
+16. `domain_unique_string` - A unique string that defines this domain for easy external referencing. The string has the format: `<UID>_domain_<domain_count>_<domain_type>_idx_<start>_<end>_<domain_index>`, e.g. this might look like `P04147_domain_1_RRM_1_idx_38_115_1_of_1`. As an example of a non-contiguous domain, the two segments of the first domain in `P00549` are `P00549_domain_1_PK_1st_idx_17_120_1_of_2` and `P00549_domain_1_PK_1st_idx_185_360_2_of_2`.
 17. `from_domain_mapper` : Flag which is always set to True defining this domain as from DomainMapper. The main reason to include this as an attribute is it enables SHEPHARD analysis to filter DomainMapper domains using the following pattern
 
 		if domain.attribute('from_domain_mapper', safe=False) == 'True':

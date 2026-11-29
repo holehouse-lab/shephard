@@ -8,9 +8,23 @@ Contact: (alex.holehouse@wustl.edu, g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
 import os
+from collections.abc import Iterable
+from typing import Any, TypeAlias, TypeVar
 
 from shephard.exceptions import InterfaceException, print_warning
+from shephard.general_utilities import SHEPHARD_FILE_COMMENT_CHARACTER
+
+# type of the objects held by the collection passed to as_list(), so the list
+# that comes back is known to hold the same kind of object
+_T = TypeVar('_T')
+
+# an annotation dictionary, as read from a SHEPHARD file and as taken by the
+# add_*_from_dictionary() functions: maps a unique_ID to a list of
+# per-annotation dictionaries (one per Domain, Site, Track etc.)
+AnnotationDictionary: TypeAlias = dict[str, list[dict[str, Any]]]
 
 # magic numbers used to recognise common non-text files that people
 # accidentally pass to the SHEPHARD readers, so we can give a useful
@@ -21,7 +35,7 @@ _ZIP_MAGIC = b'PK\x03\x04'
 
 ## ------------------------------------------------------------------------
 ##
-def read_lines(filename, function_name):
+def read_lines(filename: str | os.PathLike[str], function_name: str) -> list[str]:
     """
     Function that validates and then reads a SHEPHARD input file, returning
     its contents as a list of lines. All of the ``si_*`` readers go through
@@ -69,7 +83,11 @@ def read_lines(filename, function_name):
 
     try:
         with open(filename, 'r', encoding='utf-8-sig') as fh:
-            return fh.readlines()
+            # the utf-8-sig codec only removes a byte-order mark from the 
+            # very start of the file, but a file built by joining others 
+            # together (e.g. with cat) has one at the start of each of the 
+            # original files, where it would be glued onto a unique_ID
+            return [line.lstrip('\ufeff') for line in fh.readlines()]
 
     except UnicodeDecodeError as e:
         raise InterfaceException(f'{function_name}: the file [{filename}] could not be read as UTF-8 text ({e}). SHEPHARD files must be plain UTF-8 (or ASCII) text; if this file came from a spreadsheet program please re-save it as UTF-8 tab-separated text') from e
@@ -80,7 +98,7 @@ def read_lines(filename, function_name):
 
 ## ------------------------------------------------------------------------
 ##
-def check_input_file(filename, function_name, exception=InterfaceException):
+def check_input_file(filename: str | os.PathLike[str], function_name: str, exception: type[Exception] = InterfaceException) -> None:
     """
     Function that checks a file passed to one of the SHEPHARD readers can
     actually be read as a text file, so that a bad filename fails 
@@ -140,7 +158,7 @@ def check_input_file(filename, function_name, exception=InterfaceException):
 
 ## ------------------------------------------------------------------------
 ##
-def check_output_file(filename, function_name, exception=InterfaceException):
+def check_output_file(filename: str | os.PathLike[str], function_name: str, exception: type[Exception] = InterfaceException) -> None:
     """
     Function that checks a filename passed to one of the SHEPHARD writers
     points somewhere we can actually write to, so that a bad path fails
@@ -162,13 +180,17 @@ def check_output_file(filename, function_name, exception=InterfaceException):
     ---------
     None
         No return value, but raises the passed exception if the filename
-        is not a string/path-like object, is an existing directory, or sits
-        in a directory that does not exist.
+        is not a string/path-like object, is empty, is an existing 
+        directory, sits in a directory that does not exist, or cannot be 
+        written to.
 
     """
 
     if not isinstance(filename, (str, os.PathLike)):
         raise exception(f'{function_name}: filename must be a string (or path-like object), but got an object of type [{type(filename).__name__}]')
+
+    if len(os.fspath(filename)) == 0:
+        raise exception(f'{function_name}: filename cannot be an empty string')
 
     if os.path.isdir(filename):
         raise exception(f'{function_name}: cannot write to [{filename}] because it is a directory')
@@ -177,10 +199,18 @@ def check_output_file(filename, function_name, exception=InterfaceException):
     if not os.path.isdir(parent):
         raise exception(f'{function_name}: cannot write to [{filename}] because the directory [{parent}] does not exist')
 
+    # a new file needs a writable directory, and an existing one must itself
+    # be writable
+    if os.path.exists(filename):
+        if not os.access(filename, os.W_OK):
+            raise exception(f'{function_name}: cannot write to [{filename}] because the file is not writable')
+    elif not os.access(parent, os.W_OK):
+        raise exception(f'{function_name}: cannot write to [{filename}] because the directory [{parent}] is not writable')
+
 
 ## ------------------------------------------------------------------------
 ##
-def validate_delimiter(delimiter, function_name, reserve_colon=True):
+def validate_delimiter(delimiter: str, function_name: str, reserve_colon: bool = True) -> None:
     """
     Function that checks a field delimiter is usable.
 
@@ -222,12 +252,16 @@ def validate_delimiter(delimiter, function_name, reserve_colon=True):
 
 ## ------------------------------------------------------------------------
 ##
-def split_line(line, delimiter):
+def split_line(line: str, delimiter: str) -> list[str]:
     """
     Function that splits a line from a SHEPHARD file into its fields.
 
-    Leading/trailing whitespace is removed from the line before splitting,
-    and any empty fields at the END of the line are dropped. The latter
+    Trailing whitespace is removed from the line before splitting, and any 
+    empty fields at the END of the line are dropped. Leading whitespace is 
+    NOT removed, because with a whitespace delimiter (e.g. the default tab) 
+    it is an empty first field; removing it would shift every column one 
+    to the left, so a line with no unique_ID would be read with its second 
+    column as the unique_ID. The latter
     matters because spreadsheet programs pad short rows with trailing
     delimiters when exporting ragged data (e.g. a Domains file where only
     some lines have attributes), which would otherwise leave empty fields
@@ -247,10 +281,12 @@ def split_line(line, delimiter):
     ---------
     list of str
         The fields in the line. Note fields are not individually stripped.
+        A line that holds nothing but delimiters (e.g. a blank row in a
+        spreadsheet export) returns an empty list.
 
     """
 
-    sline = line.strip().split(delimiter)
+    sline = line.rstrip().split(delimiter)
 
     while len(sline) > 0 and sline[-1].strip() == '':
         sline.pop()
@@ -260,7 +296,7 @@ def split_line(line, delimiter):
 
 ## ------------------------------------------------------------------------
 ##
-def warn_if_nothing_matched(n_unmatched, n_matched, filename, verbose):
+def warn_if_nothing_matched(n_unmatched: int, n_matched: int, filename: str | os.PathLike[str], verbose: bool) -> None:
     """
     Function that prints a warning if a SHEPHARD file contained annotation
     lines but none of them matched a protein in the Proteome being
@@ -294,7 +330,94 @@ def warn_if_nothing_matched(n_unmatched, n_matched, filename, verbose):
 
 ## ------------------------------------------------------------------------
 ##
-def check_annotation_dictionary(dictionary, required_keys, function_name):
+def parse_float(field: str) -> float:
+    """
+    Function that converts a field from a SHEPHARD file into a float.
+
+    This is float() with one difference: Python lets digits be grouped with
+    underscores (so float('0_5') is 5.0 and float('1_000') is 1000.0). That
+    is Python syntax rather than a way anyone writes a number in a data 
+    file, so here it is treated as malformed. Non-finite values (nan and 
+    inf) are parsed as they always have been.
+
+    Parameters
+    -----------
+    field : str
+        The field to convert. Leading and trailing whitespace is ignored.
+
+    Returns
+    ---------
+    float
+        The value of the field.
+
+    Raises
+    ---------
+    InterfaceException
+        If the field cannot be read as a number.
+
+    """
+
+    field = field.strip()
+
+    if '_' in field:
+        raise InterfaceException(f'could not convert [{field}] to a number')
+
+    try:
+        return float(field)
+    except ValueError:
+        raise InterfaceException(f'could not convert [{field}] to a number') from None
+
+
+## ------------------------------------------------------------------------
+##
+def as_list(values: Iterable[_T], function_name: str, description: str) -> list[_T]:
+    """
+    Function that takes the collection of objects passed to one of the 
+    ``write_*_from_list()`` functions and returns it as a list.
+
+    The writers pass over the collection more than once (once to check 
+    every object, and once to write), so a generator has to be converted
+    to a list first; otherwise the check uses the generator up and an 
+    empty file is written. A single object (rather than a list of them) 
+    is the most likely mistake, so that raises an informative error.
+
+    Parameters
+    -----------
+    values : list, tuple or other iterable
+        The collection to convert.
+
+    function_name : str
+        Name of the calling function, which is included in any error
+        message to make debugging easier.
+
+    description : str
+        What the collection should hold (e.g. 'Domain objects'), used in 
+        any error message.
+
+    Returns
+    ---------
+    list
+        The objects in the collection.
+
+    Raises
+    ---------
+    InterfaceException
+        If values is a string or is not iterable.
+
+    """
+
+    if isinstance(values, (str, bytes)):
+        raise InterfaceException(f'{function_name}: expected a list of {description}, but got an object of type [{type(values).__name__}]')
+
+    try:
+        return list(values)
+    except TypeError:
+        raise InterfaceException(f'{function_name}: expected a list of {description}, but got an object of type [{type(values).__name__}]') from None
+
+
+## ------------------------------------------------------------------------
+##
+def check_annotation_dictionary(dictionary: AnnotationDictionary, required_keys: list[str], function_name: str) -> None:
     """
     Function that checks an annotation dictionary (as used by the
     ``add_*_from_dictionary()`` functions, i.e. a dictionary mapping
@@ -339,10 +462,14 @@ def check_annotation_dictionary(dictionary, required_keys, function_name):
             if len(missing) > 0:
                 raise InterfaceException(f'{function_name}: an entry for unique_ID [{unique_ID}] is missing the required key(s) {missing}. Entry is:\n{entry}')
 
+            attributes = entry.get('attributes', None)
+            if attributes is not None and not isinstance(attributes, dict):
+                raise InterfaceException(f'{function_name}: the attributes for an entry for unique_ID [{unique_ID}] must be a dictionary (or None), but got an object of type [{type(attributes).__name__}]. Entry is:\n{entry}')
+
 
 ## ------------------------------------------------------------------------
 ##
-def check_protein(p, function_name):
+def check_protein(p: object, function_name: str) -> None:
     """
     Function that takes takes in some object and tests if its a Protein
     object (or not). If yes returns None, but if no raise an exception with 
@@ -377,7 +504,7 @@ def check_protein(p, function_name):
 
 ## ------------------------------------------------------------------------
 ##
-def check_proteome(p, function_name):
+def check_proteome(p: object, function_name: str) -> None:
     """
     Function that takes takes in some object and tests if its a Proteome
     object (or not). If yes returns None, but if no raise an exception with 
@@ -411,7 +538,7 @@ def check_proteome(p, function_name):
 
 ## ------------------------------------------------------------------------
 ##
-def check_domain(d, function_name):
+def check_domain(d: object, function_name: str) -> None:
     """
     Function that takes takes in some object and tests if its a Domain
     object (or not). If yes returns None, but if no raise an exception with 
@@ -446,7 +573,7 @@ def check_domain(d, function_name):
 
 ## ------------------------------------------------------------------------
 ##
-def check_track(t, function_name):
+def check_track(t: object, function_name: str) -> None:
     """
     Function that takes takes in some object and tests if its a Track
     object (or not). If yes returns None, but if no raise an exception with 
@@ -481,7 +608,7 @@ def check_track(t, function_name):
 
 ## ------------------------------------------------------------------------
 ##
-def check_site(s, function_name):
+def check_site(s: object, function_name: str) -> None:
     """
     Function that takes takes in some object and tests if its a Site
     object (or not). If yes returns None, but if no raise an exception with 
@@ -517,7 +644,7 @@ def check_site(s, function_name):
 
 ## ------------------------------------------------------------------------
 ##
-def full_clean_string(instring, delimiter='\t'):
+def full_clean_string(instring: object, delimiter: str = '\t') -> str:
     r"""
     Wrapper function that takes in a string (or a variable that can be
     cast to a string) and ensure it contains neither the delimiter nor colon
@@ -556,7 +683,7 @@ def full_clean_string(instring, delimiter='\t'):
 
 ## ------------------------------------------------------------------------
 ##
-def clean_string(instring, delimiter='\t', replace_char=' '):
+def clean_string(instring: object, delimiter: str = '\t', replace_char: str = ' ') -> str:
     r"""
     Function that takes in a variable  that is to be written to a SHEPHARD 
     complient file and ensures it has no delimiter characters in it. This 
@@ -620,7 +747,7 @@ def clean_string(instring, delimiter='\t', replace_char=' '):
 
 ## ------------------------------------------------------------------------
 ##
-def parse_key_value_pairs(split_line, filename, linecount, line):
+def parse_key_value_pairs(split_line: list[str], filename: str | os.PathLike[str], linecount: int, line: str) -> dict[str, str]:
     """
     Helper function for parsing input files that have attributes (for 
     Domains and Sites).
@@ -688,7 +815,7 @@ def parse_key_value_pairs(split_line, filename, linecount, line):
 
 ## ------------------------------------------------------------------------
 ##
-def is_comment_line(line):
+def is_comment_line(line: str) -> bool:
     """
     Function that checks if a line should be skipped because it's a comment 
     line or not.
@@ -713,7 +840,7 @@ def is_comment_line(line):
     if len(line) == 0:
         return True
 
-    if line[0] == '#':
+    if line[0] == SHEPHARD_FILE_COMMENT_CHARACTER:
         return True
 
     return False

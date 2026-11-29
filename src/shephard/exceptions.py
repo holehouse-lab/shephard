@@ -9,7 +9,12 @@ Holehouse Lab - Washington University in St. Louis
 
 """
 
-def print_warning(msg):
+from __future__ import annotations
+
+from typing import NoReturn
+
+
+def print_warning(msg: str) -> None:
     """
     Function that prints a warning message.
     """
@@ -17,7 +22,7 @@ def print_warning(msg):
     print(f'WARNING: {msg}')
 
 
-def print_and_raise_error(msg, e):    
+def print_and_raise_error(msg: str, e: Exception) -> NoReturn:
     print(f'ERROR: {msg}')
     raise e
 

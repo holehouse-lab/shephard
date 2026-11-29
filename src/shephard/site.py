@@ -8,9 +8,17 @@ Contact: (g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Literal, overload
+
 from . import general_utilities
 from . import sequence_utilities
 from .exceptions import SiteException
+
+if TYPE_CHECKING:
+    from .domain import Domain
+    from .protein import Protein
 
 
 # <><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><>
@@ -18,7 +26,7 @@ from .exceptions import SiteException
 #
 class Site:
     
-    def __init__(self, position, site_type, protein, symbol=None, value=None, attributes=None):
+    def __init__(self, position: int, site_type: str, protein: Protein, symbol: str | None = None, value: float | None = None, attributes: dict[str, Any] | None = None) -> None:
 
         """
         Sites are defined sub-positions within a protein that map to a 
@@ -61,7 +69,7 @@ class Site:
 
 
         # absolute position in protein associated with the site
-        self._position  = general_utilities.cast_position(position, SiteException)
+        self._position: int = general_utilities.cast_position(position, SiteException)
         
         # reference to the protein object from which the site was taken
         self._protein   = protein
@@ -72,29 +80,33 @@ class Site:
         # a numerical value associated with the site. Note a value that 
         # cannot be cast to a float raises a SiteException (previously the 
         # base ShephardException, which the interfaces did not catch)
-        self._value     = general_utilities.cast_or_none(value, float, SiteException)
+        self._value: float | None = general_utilities.cast_or_none(value, float, SiteException)
 
         # a symbol associated with the site
-        self._symbol    = general_utilities.cast_or_none(symbol, str, SiteException)
+        self._symbol: str | None = general_utilities.cast_or_none(symbol, str, SiteException)
 
         # verify that the attributes dictionary is a dictionary
         general_utilities.variable_is_dictionary(attributes, SiteException, 'attributes argument passed is not a dictionary', or_none=True)
-        
+
+        # every attribute name must be one that can be written to (and read back
+        # from) a SHEPHARD file
+        general_utilities.check_attribute_names_can_be_written(attributes, SiteException)
+
         # note we take a (shallow) copy so annotations built from the same
         # attributes dictionary do not end up sharing (and mutating) it
         if attributes is None:
-            self._attributes = {}
+            self._attributes: dict[Any, Any] = {}
         else:
             self._attributes = dict(attributes)
 
         # update the proteome if this is a novel type of site
-        protein.proteome.__update_site_types(self._site_type)
+        protein.proteome.__update_site_types(self._site_type)  # type: ignore[attr-defined]  # name-mangled hook, defined in Proteome as _Site__update_site_types
 
 
     ## ------------------------------------------------------------------------
     ##
     @property
-    def residue(self):
+    def residue(self) -> str:
         """
         Returns the amino acid residue associated with the site position as
         a string.
@@ -105,7 +117,7 @@ class Site:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def position(self):
+    def position(self) -> int:
         """
         Returns the actual sequence indexed position as an int (recall protein
         indexing starts at 1).
@@ -116,7 +128,7 @@ class Site:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def protein(self):
+    def protein(self) -> Protein:
         """
         Return the Protein object this site is found within
         """
@@ -126,7 +138,7 @@ class Site:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def site_type(self):
+    def site_type(self) -> str:
         """
         Returns the site type (string)
         """
@@ -136,7 +148,7 @@ class Site:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def symbol(self):
+    def symbol(self) -> str | None:
         """
         Returns the symbol associated with this site. Note a symbol is either
         None or a str type.
@@ -147,7 +159,7 @@ class Site:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def value(self):
+    def value(self) -> float | None:
         """
         Returns the value associated with this site. Note a value is either
         None or a float type.
@@ -156,7 +168,7 @@ class Site:
 
     ## ------------------------------------------------------------------------
     ##
-    def update_site_value(self, new_value):
+    def update_site_value(self, new_value: float | None) -> None:
         """
         Function that updates the site value. Values must be
         numerical (float) or None.
@@ -176,7 +188,7 @@ class Site:
 
     ## ------------------------------------------------------------------------
     ##
-    def update_site_symbol(self, new_symbol):
+    def update_site_symbol(self, new_symbol: str | None) -> None:
         """
         Function that updates the site symbol. The symbol must be
         a string (or None, which clears the symbol).
@@ -211,7 +223,7 @@ class Site:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def attributes(self):
+    def attributes(self) -> list[Any]:
         """
         **[Property]**: Provides a list of the keys associated with every 
         attribute associated with this Site.        
@@ -228,7 +240,7 @@ class Site:
 
     ## ------------------------------------------------------------------------
     ##
-    def attribute(self, name, safe=True):
+    def attribute(self, name: str, safe: bool = True) -> Any:
 
         """
         Function that returns a specific attribute as defined by the name. 
@@ -259,7 +271,7 @@ class Site:
         """
 
         # if name is in the _atributes dictionary the  return
-        if name in self._attributes:
+        if general_utilities.is_hashable(name) and name in self._attributes:
             return self._attributes[name]
         else:
 
@@ -275,7 +287,7 @@ class Site:
 
     ## ------------------------------------------------------------------------
     ##
-    def add_attribute(self, name, val, safe=True):
+    def add_attribute(self, name: str, val: Any, safe: bool = True) -> None:
         """
         Function that adds an attribute. Note that if safe is true, this 
         function will raise an exception if the attribute is already present. 
@@ -285,7 +297,9 @@ class Site:
         ----------------
 
         name : str
-            The parameter name that will be used to identify it
+            The parameter name that will be used to identify it. Cannot be
+            empty, or start or end with whitespace, as such a name could
+            not be read back from a SHEPHARD file.
 
         val : <anything>
             An object or primitive we wish to associate with this attribute
@@ -302,15 +316,23 @@ class Site:
         """
 
         if safe:
-            if name in self._attributes:
+            if general_utilities.is_hashable(name) and name in self._attributes:
                 raise SiteException(f"Trying to add attribute [{name}={val}] to Site [{self!s}] but this attribute is already set.\nPossible options are: {self._attributes.keys()!s}")
                 
+        # attributes are stored in a dictionary, so the name must be hashable
+        if not general_utilities.is_hashable(name):
+            raise SiteException(f'An attribute name must be hashable (e.g. a string), but got an object of type [{type(name).__name__}]')
+
+        # the name must be one that can be written to (and read back from) a
+        # SHEPHARD file
+        general_utilities.check_name_can_be_written(name, SiteException, 'An attribute name')
+
         self._attributes[name] = val
 
 
     ## ------------------------------------------------------------------------
     ##
-    def remove_attribute(self, name, safe=True):
+    def remove_attribute(self, name: str, safe: bool = True) -> None:
         """
         Function that removes a given attribute from the Site based on the 
         passed attribute name. If the passed attribute does not exist or is not 
@@ -337,7 +359,7 @@ class Site:
             
         """
 
-        if name not in self._attributes:
+        if not general_utilities.is_hashable(name) or name not in self._attributes:
             if safe:
                 raise SiteException(f'Passed attribute [{name}] not found in {self}')
         else:
@@ -347,7 +369,7 @@ class Site:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_local_sequence_context(self, offset = 5):
+    def get_local_sequence_context(self, offset: int = 5) -> str:
         """
         Returns the local amino acid context around a residue +/- the offset
         provided.
@@ -381,7 +403,7 @@ class Site:
 
     ## ------------------------------------------------------------------------
     ##      
-    def get_domains(self, offset=0, safe=True):
+    def get_domains(self, offset: int = 0, safe: bool = True) -> list[Domain]:
         """
         Function that returns the set of domains that the site lies within. The
         oofset parameter defines the wiggle room +/- that is tolerated, but
@@ -404,7 +426,12 @@ class Site:
 
         """
         
-        valid_domains = []
+        valid_domains: list[Domain] = []
+
+        # validate the offset up front (get_bounding_sites does this, but is 
+        # only reached if the protein has at least one domain, so a bad 
+        # offset raised or returned an empty list depending on the protein)
+        sequence_utilities.get_bounding_sites(self.position, offset, self._protein._len)
 
         for domain in self.protein.domains:
 
@@ -430,7 +457,13 @@ class Site:
 
     ## ------------------------------------------------------------------------
     ##      
-    def get_track_values(self, name, offset=0, safe=True):
+    @overload
+    def get_track_values(self, name: str, offset: int = ..., safe: Literal[True] = ...) -> list[float]: ...
+
+    @overload
+    def get_track_values(self, name: str, offset: int = ..., safe: bool = ...) -> list[float] | None: ...
+
+    def get_track_values(self, name: str, offset: int = 0, safe: bool = True) -> list[float] | None:
         """
         Function that returns the region of a protein's values- track 
         associated with this site, +/- some offset.
@@ -456,7 +489,7 @@ class Site:
 
         Returns
         ----------
-        list
+        list or None
             Returns a list of floats that corresponds to the set of
             residues around the site of interest
 
@@ -485,7 +518,13 @@ class Site:
 
     ## ------------------------------------------------------------------------
     ##      
-    def get_track_value(self, name, safe=True):
+    @overload
+    def get_track_value(self, name: str, safe: Literal[True] = ...) -> float: ...
+
+    @overload
+    def get_track_value(self, name: str, safe: bool) -> float | None: ...
+
+    def get_track_value(self, name: str, safe: bool = True) -> float | None:
         """
         Function that returns the value associated with the track at
         the residue position associated with this site.
@@ -507,7 +546,7 @@ class Site:
 
         Returns
         ----------
-        float or int
+        float or None
             Returns the value associated with the track of interest
             at this site.
 
@@ -520,7 +559,13 @@ class Site:
 
     ## ------------------------------------------------------------------------
     ##      
-    def get_track_symbols(self, name, offset=0, safe=True):
+    @overload
+    def get_track_symbols(self, name: str, offset: int = ..., safe: Literal[True] = ...) -> list[str]: ...
+
+    @overload
+    def get_track_symbols(self, name: str, offset: int = ..., safe: bool = ...) -> list[str] | None: ...
+
+    def get_track_symbols(self, name: str, offset: int = 0, safe: bool = True) -> list[str] | None:
         """
         Function that returns the region of a protein's symbols track 
         associated with this site.
@@ -546,8 +591,8 @@ class Site:
 
         Returns
         ----------
-        list
-            Returns a list of strs that corresponds to the set of 
+        list or None
+            Returns a list of strs that corresponds to the set of
             residues around the site of interest.
         """
 
@@ -570,7 +615,13 @@ class Site:
 
     ## ------------------------------------------------------------------------
     ##      
-    def get_track_symbol(self, name, safe=True):
+    @overload
+    def get_track_symbol(self, name: str, safe: Literal[True] = ...) -> str: ...
+
+    @overload
+    def get_track_symbol(self, name: str, safe: bool) -> str | None: ...
+
+    def get_track_symbol(self, name: str, safe: bool = True) -> str | None:
         """
         Function that returns the symbol associated with the track at
         the residue position associated with this site.
@@ -592,7 +643,7 @@ class Site:
 
         Returns
         ----------
-        str
+        str or None
             Returns the string associated with the symbol at this site
 
         """
@@ -605,7 +656,7 @@ class Site:
 
     ## ------------------------------------------------------------------------
     ##
-    def __repr__(self):             
+    def __repr__(self) -> str:
         return f"|Site: {self._site_type} @ {int(self.position)} in protein {self.protein.unique_ID}"
     
     

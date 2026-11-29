@@ -8,12 +8,21 @@ Contact: (alex.holehouse@wustl.edu, g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
+from numpy.typing import NDArray
 from shephard import general_utilities
+
+if TYPE_CHECKING:
+    from shephard.proteome import Proteome
 
 ## ------------------------------------------------------------------------
 ##
-def binerize(input_vector, threshold, mode='above'):
+def binerize(input_vector: Iterable[float] | NDArray[Any], threshold: float, mode: str = 'above') -> list[int]:
     """
     Function that takes an input vector (which can be any iterable datatype) and
     will cyle over each element and assess if the value is above (or below) the 
@@ -65,7 +74,7 @@ def binerize(input_vector, threshold, mode='above'):
 
 ## ------------------------------------------------------------------------
 ##
-def build_track_from_domains(proteome, domain_type=None):
+def build_track_from_domains(proteome: Proteome, domain_type: str | list[str] | None = None) -> dict[str, list[str]]:
 
     """
     Function that builds a dictionary of unique IDs to binary symbol tracks

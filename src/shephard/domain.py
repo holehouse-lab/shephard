@@ -10,10 +10,18 @@ Holehouse Lab - Washington University in St. Louis
 
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Literal, overload
+
 from . import sequence_utilities
 from .exceptions import DomainException, TrackException
 from . import general_utilities
 from .tools import domain_tools
+
+if TYPE_CHECKING:
+    from .protein import Protein
+    from .site import Site
 
 # <><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><>
 # Class that defines a sequence region 
@@ -22,7 +30,7 @@ class Domain:
 
     ## ------------------------------------------------------------------------
     ##          
-    def __init__(self, start, end, protein, domain_type, domain_name, attributes=None):
+    def __init__(self, start: int, end: int, protein: Protein, domain_type: str, domain_name: str, attributes: dict[str, Any] | None = None) -> None:
         """
         Domains are defined sub-regions within a protein. 
     
@@ -85,22 +93,26 @@ class Domain:
 
         general_utilities.variable_is_dictionary(attributes, DomainException, f'attributes argument passed to domain {self._domain_type} [{int(self._start)}-{int(self._end)}] in protein {self._protein} is not a dictionary', or_none=True)
 
+        # every attribute name must be one that can be written to (and read back
+        # from) a SHEPHARD file
+        general_utilities.check_attribute_names_can_be_written(attributes, DomainException)
+
         # note we take a (shallow) copy so annotations built from the same
         # attributes dictionary do not end up sharing (and mutating) it
         if attributes is None:
-            self._attributes = {}
+            self._attributes: dict[Any, Any] = {}
         else:
             self._attributes = dict(attributes)
 
         # update unique domain types
-        protein.proteome.__update_domain_types(self._domain_type)
+        protein.proteome.__update_domain_types(self._domain_type)  # type: ignore[attr-defined]  # name-mangled hook, defined in Proteome as _Domain__update_domain_types
 
 
         
     ## ------------------------------------------------------------------------
     ##
     @property
-    def attributes(self):
+    def attributes(self) -> list[Any]:
         """
         Provides a list of the keys associated with every attribute associated
         with this domain.
@@ -118,7 +130,7 @@ class Domain:
     
     ## ------------------------------------------------------------------------
     ##
-    def attribute(self, name, safe=True):
+    def attribute(self, name: str, safe: bool = True) -> Any:
         """
         Function that returns a specific attribute as defined by the name. 
 
@@ -145,7 +157,7 @@ class Domain:
         """
 
         # if name is in the _atributes dictionary the  return
-        if name in self._attributes:
+        if general_utilities.is_hashable(name) and name in self._attributes:
             return self._attributes[name]
         else:
 
@@ -161,7 +173,7 @@ class Domain:
 
     ## ------------------------------------------------------------------------
     ##
-    def add_attribute(self, name, val, safe=True):
+    def add_attribute(self, name: str, val: Any, safe: bool = True) -> None:
         """
         Function that adds an attribute. Note that if safe is true, this 
         function will raise an exception if the attribute is already present. 
@@ -171,7 +183,9 @@ class Domain:
         ----------------
 
         name : str
-            Name that will be used to identify the attribute
+            Name that will be used to identify the attribute. Cannot be
+            empty, or start or end with whitespace, as such a name could
+            not be read back from a SHEPHARD file.
 
         val : <anything>
             An object or primitive we wish to associate with this attribute
@@ -188,16 +202,24 @@ class Domain:
         """
 
         if safe:
-            if name in self._attributes:
+            if general_utilities.is_hashable(name) and name in self._attributes:
                 raise DomainException(f"Trying to add attribute [{name}={val}] to domain [{self!s}] but this attribute is already set.\nPossible options are: {self._attributes.keys()!s}")
                 
-        self._attributes[name] = val 
+        # attributes are stored in a dictionary, so the name must be hashable
+        if not general_utilities.is_hashable(name):
+            raise DomainException(f'An attribute name must be hashable (e.g. a string), but got an object of type [{type(name).__name__}]')
+
+        # the name must be one that can be written to (and read back from) a
+        # SHEPHARD file
+        general_utilities.check_name_can_be_written(name, DomainException, 'An attribute name')
+
+        self._attributes[name] = val
 
 
 
     ## ------------------------------------------------------------------------
     ##
-    def remove_attribute(self, name, safe=True):
+    def remove_attribute(self, name: str, safe: bool = True) -> None:
         """
         Function that removes a given attribute from the Domain based on the 
         passed attribute name. If the passed attribute does not exist or is not 
@@ -224,7 +246,7 @@ class Domain:
             
         """
 
-        if name not in self._attributes:
+        if not general_utilities.is_hashable(name) or name not in self._attributes:
             if safe:
                 raise DomainException(f'Passed attribute [{name}] not found in {self}')
         else:
@@ -234,7 +256,7 @@ class Domain:
     ## ------------------------------------------------------------------------
     ##      
     @property
-    def start(self):
+    def start(self) -> int:
         """
         **[Property]**: Returns the start position that defines this domain
 
@@ -251,7 +273,7 @@ class Domain:
     ## ------------------------------------------------------------------------
     ##      
     @property
-    def end(self):
+    def end(self) -> int:
         """
         **[Property]**: Returns the end position that defines this domain
         """
@@ -262,7 +284,7 @@ class Domain:
     ## ------------------------------------------------------------------------
     ##      
     @property
-    def protein(self):
+    def protein(self) -> Protein:
         """
         **[Property]**: Returns the Protein that this Domain is associated 
         with
@@ -274,7 +296,7 @@ class Domain:
     ## ------------------------------------------------------------------------
     ##      
     @property
-    def sequence(self):
+    def sequence(self) -> str:
         """
         **[Property]**: Returns the amino acid sequence associated with 
         this domain
@@ -286,7 +308,7 @@ class Domain:
     ## ------------------------------------------------------------------------
     ##      
     @property
-    def domain_type(self):
+    def domain_type(self) -> str:
         """
         Returns the domain type as a string
         """
@@ -297,7 +319,7 @@ class Domain:
     ## ------------------------------------------------------------------------
     ##      
     @property
-    def domain_name(self):
+    def domain_name(self) -> str:
         """
         Returns the domain name as generated when added to the protein
         """
@@ -307,7 +329,7 @@ class Domain:
 
     ## ------------------------------------------------------------------------
     ##      
-    def update_domain_name(self, new_name):
+    def update_domain_name(self, new_name: str) -> None:
         """
         Function that updates the domains name. The domain name is the key 
         the parent Protein uses to store the Domain, so the Protein is 
@@ -327,6 +349,9 @@ class Domain:
             Nothing but sets the name to be the new name
 
         """
+
+        if new_name is None or len(str(new_name).strip()) == 0:
+            raise DomainException(f'Cannot rename domain [{self._domain_name}] in protein {self._protein} because the new name is None or an empty string')
 
         new_name = str(new_name)
 
@@ -360,7 +385,7 @@ class Domain:
     
     ## ------------------------------------------------------------------------
     ##      
-    def inside_domain(self, position):
+    def inside_domain(self, position: int) -> bool:
         """
         Function that returns True/False depending on if the provided position
         lies inside the domain.
@@ -377,12 +402,17 @@ class Domain:
         
 
         """
+        # validate and cast the position, as the other Domain functions that
+        # take a position do (previously 3.5 returned True, and None or a 
+        # string raised a raw TypeError)
+        position = general_utilities.cast_position(position, DomainException)
+
         return sequence_utilities.inside_region(self.start, self.end, position)
 
 
     ## ------------------------------------------------------------------------
     ##      
-    def domain_overlap(self, domain2):
+    def domain_overlap(self, domain2: Domain) -> bool:
         """
         Function that takes in a second domain and calculates if those two 
         domains overlap at all. This is a binary check and does not compute 
@@ -401,6 +431,9 @@ class Domain:
             proteins.
 
         """
+        if not isinstance(domain2, Domain):
+            raise DomainException(f'domain_overlap() must be passed a Domain, but got an object of type [{type(domain2).__name__}]')
+
         return domain_tools.domain_overlap(self, domain2)
 
 
@@ -413,17 +446,17 @@ class Domain:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def sites(self):
+    def sites(self) -> list[Site]:
         """
         Get list of all sites inside the domain.
-        
+
         Returns
         --------
         list
-            Returns a list of all the sites 
+            Returns a list of all the sites
         """
-        
-        all_sites = []
+
+        all_sites: list[Site] = []
         sites_dict = self._protein.get_sites_by_range(self.start, self.end)
         for k in sites_dict:
             for local_site in sites_dict[k]:
@@ -435,7 +468,7 @@ class Domain:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def site_positions(self):
+    def site_positions(self) -> list[int]:
         """
         Get list of the positions inside the domain that have one or more 
         sites.
@@ -450,7 +483,7 @@ class Domain:
 
     ## ------------------------------------------------------------------------
     ##
-    def site(self, position):
+    def site(self, position: int) -> list[Site]:
         """
         Returns the list of sites that are found at a given position inside
         the domain. This will throw an exception if the position is outside
@@ -484,14 +517,23 @@ class Domain:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_sites_by_type(self, site_type, return_list=False):
+    @overload
+    def get_sites_by_type(self, site_type: str | list[str], return_list: Literal[False] = ...) -> dict[int, list[Site]]: ...
+
+    @overload
+    def get_sites_by_type(self, site_type: str | list[str], return_list: Literal[True]) -> list[Site]: ...
+
+    @overload
+    def get_sites_by_type(self, site_type: str | list[str], return_list: bool) -> dict[int, list[Site]] | list[Site]: ...
+
+    def get_sites_by_type(self, site_type: str | list[str], return_list: bool = False) -> dict[int, list[Site]] | list[Site]:
         """
         Get dictionary of list of sites inside the domain
 
         Parameters
         ------------
 
-        site_type : string
+        site_type : string or list of strings
             The site type identifier for which the function will search 
             for matching sites
 
@@ -530,7 +572,13 @@ class Domain:
 
     ## ------------------------------------------------------------------------
     ##      
-    def get_track_values(self, name, safe=True):
+    @overload
+    def get_track_values(self, name: str, safe: Literal[True] = ...) -> list[float]: ...
+
+    @overload
+    def get_track_values(self, name: str, safe: bool) -> list[float] | None: ...
+
+    def get_track_values(self, name: str, safe: bool = True) -> list[float] | None:
         """
         Function that returns the region of a protein's values- track 
         associated with this domain.        
@@ -551,9 +599,9 @@ class Domain:
 
         Returns
         ----------
-        list
-            Returns a list of floats that corresponds to the set of 
-            residues associated with the domain of interest, or None if 
+        list or None
+            Returns a list of floats that corresponds to the set of
+            residues associated with the domain of interest, or None if
             the track does not exist and safe=False.
             
 
@@ -575,7 +623,13 @@ class Domain:
 
     ## ------------------------------------------------------------------------
     ##      
-    def get_track_symbols(self, name, safe=True):
+    @overload
+    def get_track_symbols(self, name: str, safe: Literal[True] = ...) -> list[str]: ...
+
+    @overload
+    def get_track_symbols(self, name: str, safe: bool) -> list[str] | None: ...
+
+    def get_track_symbols(self, name: str, safe: bool = True) -> list[str] | None:
         """
         Function that returns the region of a protein's symbols track 
         associated with this domain.
@@ -596,8 +650,8 @@ class Domain:
 
         Returns
         ----------
-        list
-            Returns a list of strings that corresponds to the set of 
+        list or None
+            Returns a list of strings that corresponds to the set of
             residues associated with the domain of interest.
 
         """
@@ -618,12 +672,12 @@ class Domain:
 
     ## ------------------------------------------------------------------------
     ##      
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"|Domain: {self._domain_type} ({int(self.start)}-{int(self.end)}, len={len(self)}) in protein {self.protein.unique_ID}"
 
     ## ------------------------------------------------------------------------
     ##      
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.sequence)
 
     

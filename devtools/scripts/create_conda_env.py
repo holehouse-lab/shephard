@@ -9,7 +9,9 @@ from contextlib import contextmanager
 # YAML imports
 try:
     import yaml  # PyYAML
-    loader = yaml.load
+    # note yaml.load() requires an explicit Loader as of PyYAML 6, and safe_load
+    # is all that is needed to read an environment file
+    loader = yaml.safe_load
 except ImportError:
     try:
         import ruamel_yaml as yaml  # Ruamel YAML

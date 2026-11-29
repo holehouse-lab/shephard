@@ -8,13 +8,21 @@ Contact: (g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
 import random
+from typing import TYPE_CHECKING
+
+import numpy as np
 
 from shephard.tools import site_tools
 from shephard.exceptions import UtilitiesException
 
+if TYPE_CHECKING:
+    from shephard.domain import Domain
 
-def get_site_density_in_domain_normalized_by_protein(domain, site_types, sample_size=20, max_enrichment=100, min_enrichment=0.01):
+
+def get_site_density_in_domain_normalized_by_protein(domain: Domain, site_types: str | list[str], sample_size: int = 20, max_enrichment: float = 100, min_enrichment: float = 0.01) -> float:
     """
     Function that computes how enriched a domain is for one or more site
     types, relative to randomly-chosen regions of the same length taken
@@ -62,7 +70,7 @@ def get_site_density_in_domain_normalized_by_protein(domain, site_types, sample_
     # one or more sites, rather than the number of sites
     density_of_sites_in_domain = len(domain.get_sites_by_type(site_types, return_list=True))/domain_size
 
-    if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 1:
+    if isinstance(sample_size, bool) or not isinstance(sample_size, (int, np.integer)) or sample_size < 1:
         raise UtilitiesException(f'sample_size must be a positive integer, but got [{sample_size!r}]')
 
     # next, for sample_size iterations we're going to...
@@ -97,7 +105,7 @@ def get_site_density_in_domain_normalized_by_protein(domain, site_types, sample_
     return density_of_sites_in_domain/mean_expected
 
 
-def get_site_density_percentile_normalized_by_protein(domain, site_types):
+def get_site_density_percentile_normalized_by_protein(domain: Domain, site_types: str | list[str]) -> float:
     """
     Function that reports where a domain's site density sits in the
     distribution of site densities calculated across all same-length

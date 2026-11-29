@@ -7,9 +7,23 @@ Contact: (g.ginell@wustl.edu)
 
 Holehouse Lab - Washington University in St. Louis
 """
+from __future__ import annotations
+
 import os
 from shephard.proteome import Proteome
 
+# the names that make up the public interface of the top-level package. Note
+# SHEPHARD ships a py.typed marker, and for a typed package type checkers 
+# (e.g. Pylance/pyright, or mypy --strict) treat a name imported into 
+# __init__ as private unless it is listed here, so without this 
+# 'from shephard import Proteome' is reported as an error
+__all__ = ['Proteome', 'get_data', 'get_version']
+
+
+# declared up front because versioningit is a build-time dependency, so it is
+# usually not installed where a type checker runs, and the version would then
+# be of an unknown type
+__version__: str
 
 # Generate _version.py if missing and in the Read the Docs environment
 if os.getenv("READTHEDOCS") == "True" and not os.path.isfile('../src/shephard/_version.py'):   
@@ -18,7 +32,7 @@ if os.getenv("READTHEDOCS") == "True" and not os.path.isfile('../src/shephard/_v
 else:
     from ._version import __version__
 
-def get_version():
+def get_version() -> str:
     """
     Returns the installed version of SHEPHARD.
 
@@ -31,7 +45,7 @@ def get_version():
     return __version__
 
 _ROOT = os.path.abspath(os.path.dirname(__file__))
-def get_data(path):
+def get_data(path: str) -> str:
     """
     Returns the absolute path to a file (or directory) in the data directory
     that ships with SHEPHARD. This is mostly useful for getting hold of the

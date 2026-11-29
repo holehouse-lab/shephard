@@ -7,13 +7,21 @@ Contact: (g.ginell@wustl.edu)
 
 Holehouse Lab - Washington University in St. Louis
 """
+from __future__ import annotations
+
 import re
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from shephard.exceptions import ShephardException
 
+if TYPE_CHECKING:
+    from shephard.domain import Domain
+    from shephard.protein import Protein
+
 ## ------------------------------------------------------------------------
 ##
-def build_mega_string(object_list, return_as_list=False): 
+def build_mega_string(object_list: Sequence[Protein | Domain], return_as_list: bool = False) -> str | list[str]:
     
     """
     This takes a list of protein or domain SHEPHARD objects 
@@ -46,18 +54,21 @@ def build_mega_string(object_list, return_as_list=False):
     """
 
 
+    # note a list of unique_IDs (i.e. Proteome.proteins) is an easy thing to
+    # pass by mistake
+    try:
+        sequences = [obj.sequence for obj in object_list]
+    except (TypeError, AttributeError):
+        raise ShephardException('build_mega_string() must be passed a list of Protein or Domain objects (or anything else with a sequence)') from None
+
     if return_as_list:
-        return [obj.sequence for obj in object_list]
+        return sequences
 
-    megastring = ''
-    for obj in object_list:
-        megastring = megastring + obj.sequence
-
-    return megastring
+    return ''.join(sequences)
 
 ## ------------------------------------------------------------------------
 ##
-def find_string_positions(query, target, protein_indexing=True):
+def find_string_positions(query: str, target: str, protein_indexing: bool = True) -> list[int]:
     """
     Returns list of start positions where 
     stringA is in stringB - including overlaps.
@@ -110,12 +121,18 @@ def find_string_positions(query, target, protein_indexing=True):
     if not isinstance(query, str) or len(query) == 0:
         raise ShephardException(f'query must be a non-empty string, but got [{query!r}]')
 
-    if protein_indexing is True:
+    if not isinstance(target, str):
+        raise ShephardException(f'target must be a string, but got an object of type [{type(target).__name__}]')
+
+    if protein_indexing:
         offset = 1
     else:
         offset = 0
 
+    # note a query that can match nothing at all (e.g. 'P*' or '$') also 
+    # matches one position past the end of the target, which is not a 
+    # position in the target
     try:
-        return [s.start() + offset for s in re.finditer(f'(?={query})', target)]
+        return [s.start() + offset for s in re.finditer(f'(?={query})', target) if s.start() < len(target)]
     except re.error as e:
         raise ShephardException(f'query [{query}] is not a valid regular expression ({e})') from e

@@ -8,7 +8,11 @@ Contact: (g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
 import re
+from collections.abc import Callable
+from typing import Any, cast
 
 import protfasta
 from shephard.proteome import Proteome
@@ -27,7 +31,7 @@ _UID_DECODE_RE = re.compile('|'.join(re.escape(v) for _, v in _UID_ENCODING))
 
 ## ------------------------------------------------------------------------
 ##
-def __encode_unique_ID(unique_ID):
+def __encode_unique_ID(unique_ID: str) -> str:
     """
     Internal function that percent-encodes the handful of characters that
     cannot appear in a unique_ID written into a SHEPHARD FASTA header (the
@@ -53,7 +57,7 @@ def __encode_unique_ID(unique_ID):
 
 ## ------------------------------------------------------------------------
 ##
-def __decode_unique_ID(unique_ID):
+def __decode_unique_ID(unique_ID: str) -> str:
     """
     Internal function that reverses __encode_unique_ID(). 
 
@@ -73,7 +77,7 @@ def __decode_unique_ID(unique_ID):
 
 ## ------------------------------------------------------------------------
 ##
-def __read_fasta(filename, invalid_sequence_action, function_name):
+def __read_fasta(filename: str, invalid_sequence_action: str, function_name: str) -> dict[str, str]:
     """
     Internal function that validates a FASTA file and reads it with 
     protfasta, re-raising any protfasta error as an APIException (so that
@@ -100,7 +104,10 @@ def __read_fasta(filename, invalid_sequence_action, function_name):
     interface_tools.check_input_file(filename, function_name, exception=APIException)
 
     try:
-        fasta_dictionary = protfasta.read_fasta(filename, invalid_sequence_action=invalid_sequence_action)
+        # protfasta.read_fasta() returns a dictionary unless return_list=True is
+        # passed (when it returns a list), so the cast tells the type checker
+        # which of the two we have here
+        fasta_dictionary = cast(dict[str, str], protfasta.read_fasta(filename, invalid_sequence_action=invalid_sequence_action))
     except protfasta.ProtfastaException as e:
         raise APIException(f'{function_name}: unable to read the FASTA file [{filename}]:\n{e}') from e
     except UnicodeDecodeError as e:
@@ -114,7 +121,7 @@ def __read_fasta(filename, invalid_sequence_action, function_name):
 
 ## ------------------------------------------------------------------------
 ##
-def __check_proteome(proteome, function_name):
+def __check_proteome(proteome: Proteome | None, function_name: str) -> None:
     """
     Internal function that checks the optional proteome argument is either
     None or a Proteome.
@@ -138,13 +145,13 @@ def __check_proteome(proteome, function_name):
 
 ## ------------------------------------------------------------------------
 ##
-def fasta_to_proteome(filename, 
-                      proteome=None, 
-                      build_unique_ID=None, 
-                      build_attributes=None, 
-                      use_header_as_unique_ID=False, 
-                      force_overwrite=False,
-                      invalid_sequence_action='fail'):
+def fasta_to_proteome(filename: str,
+                      proteome: Proteome | None = None,
+                      build_unique_ID: Callable[[str], str] | None = None,
+                      build_attributes: Callable[[str], dict[str, Any] | None] | None = None,
+                      use_header_as_unique_ID: bool = False,
+                      force_overwrite: bool = False,
+                      invalid_sequence_action: str = 'fail') -> Proteome:
     """
     Stand alone function that allows the user to build a Proteome from a 
     standard FASTA file, or add sequences in a FASTA file to an existing 
@@ -300,7 +307,7 @@ def fasta_to_proteome(filename,
     # IF we're adding to a new proteome this bit of code sets the record_index to the largest new integer
     # such that we can add multiple proteomes in succession and we'll get a proteome where there are numerically
     # contigous unique_IDs.  Note we only do this if we'll be using the record_index
-    if proteome is not None and build_unique_ID is None and use_header_as_unique_ID is False:
+    if proteome is not None and build_unique_ID is None and not use_header_as_unique_ID:
         numeric_record_ids = []
         for uid in proteome.proteins:
             try:
@@ -360,7 +367,7 @@ def fasta_to_proteome(filename,
             attributes = {}
             
         # now create an input dictionary orbject
-        newdict = {}
+        newdict: dict[str, Any] = {}
         newdict['sequence'] = str(fasta_dictionary[k])
         newdict['name'] = k
         newdict['unique_ID'] = unique_ID
@@ -382,10 +389,10 @@ def fasta_to_proteome(filename,
 
 ## ------------------------------------------------------------------------
 ##
-def shephard_fasta_to_proteome(filename, 
-                              proteome = None,
-                              force_overwrite=False,
-                              invalid_sequence_action='fail'):
+def shephard_fasta_to_proteome(filename: str,
+                              proteome: Proteome | None = None,
+                              force_overwrite: bool = False,
+                              invalid_sequence_action: str = 'fail') -> Proteome:
                               
     """
     Stand alone function that allows the user to build a proteome 
@@ -492,8 +499,9 @@ def shephard_fasta_to_proteome(filename,
                 raise APIException(f'Empty unique_ID in SHEPHARD FASTA header [on entry {k} in file {filename}]')
 
             # then take everything after the unique_ID
+            # (note only the FIRST marker splits the name from the attributes)
             tmp = "|".join(fasta_split[2:])
-            attributes_string = tmp.split(SHEPHARD_ATTRIBUTE_SPLITTER)
+            attributes_string = tmp.split(SHEPHARD_ATTRIBUTE_SPLITTER, 1)
 
             # note the rstrip() - the writer separates the name from the attribute
             # block with a space, and without stripping it the name picks up a
@@ -527,7 +535,7 @@ def shephard_fasta_to_proteome(filename,
                 attributes_dict[local_k.strip()] = local_v.strip()
                                         
         # now create an protein dictionary object and populate!
-        newdict = {}
+        newdict: dict[str, Any] = {}
         newdict['sequence'] = str(fasta_dictionary[k])
         newdict['name'] = name
         newdict['unique_ID'] = unique_ID
@@ -546,7 +554,7 @@ def shephard_fasta_to_proteome(filename,
 
 ## ------------------------------------------------------------------------
 ##
-def proteome_to_fasta(filename, proteome, include_attributes_in_header=False):
+def proteome_to_fasta(filename: str, proteome: Proteome, include_attributes_in_header: bool = False) -> None:
     """
     Stand alone function that allows the user to write a SHEPHARD-specific 
     FASTA file from a Proteome object.
@@ -596,7 +604,7 @@ def proteome_to_fasta(filename, proteome, include_attributes_in_header=False):
 
     interface_tools.check_output_file(filename, 'proteome_to_fasta', exception=APIException)
 
-    def _clean(x):
+    def _clean(x: Any) -> str:
         # newlines would split the header across lines and tabs separate
         # attributes, so neither can appear in a header field
         return str(x).replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
@@ -611,12 +619,22 @@ def proteome_to_fasta(filename, proteome, include_attributes_in_header=False):
         # this is where we define the FASTA header. Note the unique_ID is 
         # percent-encoded so it can safely contain '|' (e.g. a full UniProt
         # header used as a unique_ID)
+        # the reader finds the attributes by looking for the marker, so a 
+        # name that contains it would be read back as a (truncated) name and
+        # a set of attributes
+        if SHEPHARD_ATTRIBUTE_SPLITTER in _clean(protein.name):
+            raise APIException(f'proteome_to_fasta: the name of protein [{protein.unique_ID}] contains [{SHEPHARD_ATTRIBUTE_SPLITTER}], which SHEPHARD uses to mark the start of the attributes in a FASTA header, so the file could not be read back in')
+
         fasta_header = f"SHPRD|{__encode_unique_ID(protein.unique_ID)}|{_clean(protein.name)}"
             
         # this is where we append the FASTA header with attributes    
         if include_attributes_in_header:
 
             fasta_header = fasta_header + " " + SHEPHARD_ATTRIBUTE_SPLITTER
+
+            # attribute names as they will be written, used to catch two 
+            # names that end up the same once cleaned (e.g. 'a=b' and 'a-b')
+            written_names: dict[str, str] = {}
             
             for k in protein.attributes:
                 
@@ -627,6 +645,20 @@ def proteome_to_fasta(filename, proteome, include_attributes_in_header=False):
                 # confident that hidden characters won't mess things up!
                 k_fixed = _clean(k).replace('=', '-')
                 i_fixed = _clean(protein.attribute(k))
+
+                # each of these would be read back in as something other 
+                # than what was written (or not at all), so fail now rather 
+                # than writing a file that silently loses attributes
+                if len(k_fixed.strip()) == 0:
+                    raise APIException(f'proteome_to_fasta: protein [{protein.unique_ID}] has an attribute with an empty name, which cannot be written to a FASTA header')
+
+                if k_fixed in written_names:
+                    raise APIException(f'proteome_to_fasta: attributes [{written_names[k_fixed]}] and [{k}] of protein [{protein.unique_ID}] would both be written to the FASTA header as [{k_fixed}], so one would be lost')
+
+                if SHEPHARD_ATTRIBUTE_SPLITTER in k_fixed or SHEPHARD_ATTRIBUTE_SPLITTER in i_fixed:
+                    raise APIException(f'proteome_to_fasta: attribute [{k}] of protein [{protein.unique_ID}] contains [{SHEPHARD_ATTRIBUTE_SPLITTER}], which SHEPHARD uses to mark the start of the attributes in a FASTA header, so the file could not be read back in')
+
+                written_names[k_fixed] = k
                 
                 fasta_header = fasta_header + '\t' + f"{k_fixed}={i_fixed}"
             

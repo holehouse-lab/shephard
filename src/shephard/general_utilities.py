@@ -8,17 +8,28 @@ Contact: (g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
 import math
 import numbers
+from collections.abc import Callable, Collection, Iterable, Sequence
+from typing import Any, SupportsInt, TypeVar, cast
 
 from shephard.exceptions import UtilitiesException
 
 STANDARD_AAs = 'ACDEFGHIKLMNPQRSTVWY'
 
+# a line in a SHEPHARD file that starts with this character is a comment, and
+# is skipped by every reader
+SHEPHARD_FILE_COMMENT_CHARACTER = '#'
+
+# the type cast_or_none() casts to (e.g. float when cast_type is float)
+_CastType = TypeVar('_CastType')
+
 
 ## ------------------------------------------------------------------------
 ##
-def valid_keyword(keywordname, kw, kwlist):
+def valid_keyword(keywordname: str, kw: object, kwlist: Sequence[object]) -> None:
     """
     Function that checks a keyword argument is one of an allowed set of
     options, raising an exception if not.
@@ -47,7 +58,7 @@ def valid_keyword(keywordname, kw, kwlist):
 
 ## ------------------------------------------------------------------------
 ##
-def cast_or_none(value, cast_type, exception=UtilitiesException):
+def cast_or_none(value: Any, cast_type: Callable[[Any], _CastType], exception: type[Exception] = UtilitiesException) -> _CastType | None:
     """
     Function that takes a value and a type (cast_type). If the value is None
     the fuction returns None. Otherwise the the cast_type will try and cast 
@@ -87,7 +98,7 @@ def cast_or_none(value, cast_type, exception=UtilitiesException):
 
 ## ------------------------------------------------------------------------
 ##
-def cast_position(position, exception=UtilitiesException, name='position'):
+def cast_position(position: object, exception: type[Exception] = UtilitiesException, name: str = 'position') -> int:
     """
     Function that validates a sequence position (or any other integer
     index, such as a domain start/end) and returns it as a Python int.
@@ -125,22 +136,180 @@ def cast_position(position, exception=UtilitiesException, name='position'):
         return int(position)
 
     if isinstance(position, numbers.Real):
-        if math.isfinite(position) and float(position).is_integer():
-            return int(position)
+
+        # converting a huge non-float Real (e.g. a Fraction) to a float 
+        # overflows
+        try:
+            is_integer = math.isfinite(position) and float(position).is_integer()
+        except OverflowError:
+            is_integer = False
+
+        if is_integer:
+            # the cast is for the type checker only: numbers.Real does not
+            # declare __int__, so int() is not known to accept one, although
+            # it does (floats, numpy floats and Fractions all convert)
+            return int(cast(SupportsInt, position))
         raise exception(f'{name} must be an integer, but got [{position!r}]')
 
     if isinstance(position, str):
-        try:
-            return int(position.strip())
-        except ValueError:
-            pass
+
+        # note int() accepts underscores between digits ('1_0' is 10), which
+        # is Python syntax and not something that belongs in a position
+        if '_' not in position:
+            try:
+                return int(position.strip())
+            except ValueError:
+                pass
 
     raise exception(f'{name} must be an integer, but got [{position!r}]')
 
 
 ## ------------------------------------------------------------------------
 ##
-def string_to_list_of_strings(inval):
+def is_hashable(value: object) -> bool:
+    """
+    Function that returns True if the passed value can be used as a 
+    dictionary key. Names (of attributes, Tracks, Domains etc.) are used as
+    dictionary keys throughout SHEPHARD, so this lets a name that could 
+    never be a key (e.g. a list) be dealt with as a name that was not 
+    found, rather than raising a TypeError.
+
+    Parameters
+    ------------
+    value : unknown
+        The value to be tested.
+
+    Returns
+    -------
+    bool
+        True if the value is hashable, False if not.
+
+    """
+
+    try:
+        hash(value)
+    except TypeError:
+        return False
+
+    return True
+
+
+## ------------------------------------------------------------------------
+##
+def check_name_can_be_written(name: object, exception: type[Exception], description: str) -> None:
+    """
+    Function that checks a name (a unique_ID or an attribute name) will be the
+    same name after it has been written to a SHEPHARD file and read back in.
+
+    The SHEPHARD file readers strip the whitespace from around every field, 
+    and ignore empty fields. A name that is empty, or that starts or ends 
+    with whitespace, therefore cannot be read back: it either comes back as 
+    a different name or makes the line unreadable. Rather than finding this
+    out when a file is read we refuse such a name when it is assigned.
+
+    Names are written with str(), so a name that is not a string is checked 
+    as the string it would be written as.
+
+    Parameters
+    ------------
+    name : unknown
+        The name to be checked.
+
+    exception : Exception class
+        The exception raised if the name cannot be written.
+
+    description : str
+        What the name is (e.g. 'A protein unique_ID'). Used to start the 
+        error message.
+
+    Returns
+    -------
+    None
+        No return value, but raises the passed exception if the name could 
+        not be written and read back.
+
+    """
+
+    name_as_written = str(name)
+
+    if len(name_as_written.strip()) == 0:
+        raise exception(f'{description} cannot be an empty string, as it could not be written to (and read back from) a SHEPHARD file')
+
+    if name_as_written != name_as_written.strip():
+        raise exception(f'{description} cannot start or end with whitespace, as it would not be the same when written to (and read back from) a SHEPHARD file, but got [{name!r}]')
+
+
+## ------------------------------------------------------------------------
+##
+def check_unique_ID_can_be_written(unique_ID: object, exception: type[Exception]) -> None:
+    """
+    Function that checks a protein unique_ID will be the same unique_ID after
+    it has been written to a SHEPHARD file and read back in.
+
+    As well as the requirements on every name (see check_name_can_be_written())
+    a unique_ID is the first field on the line in every SHEPHARD file, so one
+    that starts with the comment character turns its line into a comment, 
+    and everything on that line is silently lost when the file is read.
+
+    Parameters
+    ------------
+    unique_ID : unknown
+        The unique_ID to be checked.
+
+    exception : Exception class
+        The exception raised if the unique_ID cannot be written.
+
+    Returns
+    -------
+    None
+        No return value, but raises the passed exception if the unique_ID 
+        could not be written and read back.
+
+    """
+
+    check_name_can_be_written(unique_ID, exception, 'A protein unique_ID')
+
+    if str(unique_ID).startswith(SHEPHARD_FILE_COMMENT_CHARACTER):
+        raise exception(f"A protein unique_ID cannot start with '{SHEPHARD_FILE_COMMENT_CHARACTER}', as SHEPHARD files treat lines that start with '{SHEPHARD_FILE_COMMENT_CHARACTER}' as comments, but got [{unique_ID!r}]")
+
+
+## ------------------------------------------------------------------------
+##
+def check_attribute_names_can_be_written(attributes: dict[Any, Any] | None, exception: type[Exception]) -> None:
+    """
+    Function that checks every name in an attributes dictionary will be the 
+    same name after it has been written to a SHEPHARD file and read back in
+    (see check_name_can_be_written()).
+
+    Parameters
+    ------------
+    attributes : dict or None
+        The attributes dictionary to be checked, where keys are attribute 
+        names. None (no attributes) is allowed.
+
+    exception : Exception class
+        The exception raised if a name cannot be written.
+
+    Returns
+    -------
+    None
+        No return value, but raises the passed exception if any attribute
+        name could not be written and read back.
+
+    """
+
+    if attributes is None:
+        return None
+
+    for name in attributes:
+        check_name_can_be_written(name, exception, 'An attribute name')
+
+    return None
+
+
+## ------------------------------------------------------------------------
+##
+def string_to_list_of_strings(inval: str | list[str] | tuple[str, ...] | set[str]) -> list[str]:
     """
     Function that converts a string, or a list/tuple/set of strings, into a
     list of unique strings (preserving the order in which they first 
@@ -178,7 +347,7 @@ def string_to_list_of_strings(inval):
 
 ## ------------------------------------------------------------------------
 ##
-def numerical_average(l):
+def numerical_average(l: Collection[float]) -> float:
     """
     Simple function that returns the mean of a list or any iterable
     data type
@@ -204,7 +373,7 @@ def numerical_average(l):
 
 ## ------------------------------------------------------------------------
 ##
-def numerical_sum(l):
+def numerical_sum(l: Iterable[float]) -> float:
     """
     Simple function that returns the sum of a list or any iterable
     data type
@@ -223,7 +392,7 @@ def numerical_sum(l):
     """
 
 
-    t = 0
+    t: float = 0
 
     for i in l:
         t = t + i
@@ -232,7 +401,7 @@ def numerical_sum(l):
 
 ## ------------------------------------------------------------------------
 ##
-def variable_is_dictionary(v, exc, msg, or_none=False):
+def variable_is_dictionary(v: object, exc: type[Exception], msg: str, or_none: bool = False) -> None:
     """
     General function to verify if a variable is a dictionary.
 
@@ -259,7 +428,7 @@ def variable_is_dictionary(v, exc, msg, or_none=False):
 
     """
 
-    if or_none is True:
+    if or_none:
         if v is None:
             return None
 

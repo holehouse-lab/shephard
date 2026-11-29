@@ -8,13 +8,28 @@ Contact: (g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
 from . import general_utilities
-from .exceptions import ProteomeException
+from .exceptions import ProteomeException, ShephardException
 from .protein import Protein
+from .domain import Domain
+from collections import ChainMap
+from collections.abc import Iterator
 from itertools import islice
+from typing import TYPE_CHECKING, Any, Literal, SupportsIndex, cast, overload
 import copy
 import numbers
 import operator
+import sys
+
+if TYPE_CHECKING:
+    from .site import Site
+    from .track import Track
+
+# attribute values of these types are immutable, so a dictionary holding 
+# only these can be copied with a shallow copy
+_IMMUTABLE_SCALAR_TYPES = (str, int, float, complex, bool, bytes, type(None))
 
 class Proteome:
     """
@@ -74,7 +89,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##
-    def __init__(self, input_list = None, attributes = None, force_overwrite=False):
+    def __init__(self, input_list: list[dict[str, Any]] | list[Protein] | None = None, attributes: dict[str, Any] | None = None, force_overwrite: bool = False) -> None:
         # See the Proteome class documentation for constructor info
         """
         Constructor that generates a new Proteome object. This includes 
@@ -137,17 +152,21 @@ class Proteome:
         """
 
         # initiallize book-keeping instruments
-        self._records = {}
-        self._unique_domain_types = {}
-        self._unique_site_types = {}         # dict that mapes a Site type to a count
-        self._unique_track_names = {}        # dict that mapes Track name to count
-        self._track_name_to_track_type = {}  # dict that maps Track name to track type ('values' or 'symbols')
+        self._records: dict[str, Protein] = {}
+        self._unique_domain_types: dict[str, int] = {}
+        self._unique_site_types: dict[str, int] = {}         # dict that mapes a Site type to a count
+        self._unique_track_names: dict[str, int] = {}        # dict that mapes Track name to count
+        self._track_name_to_track_type: dict[str, str] = {}  # dict that maps Track name to track type ('values' or 'symbols')
         
         # check attributs dictionary
         general_utilities.variable_is_dictionary(attributes, ProteomeException, 'attributes argument passed to proteome is not a dictionary', or_none = True)
 
-        if attributes is None:            
-            self._attributes = {}
+        # every attribute name must be one that can be written to (and read back
+        # from) a SHEPHARD file
+        general_utilities.check_attribute_names_can_be_written(attributes, ProteomeException)
+
+        if attributes is None:
+            self._attributes: dict[Any, Any] = {}
         else:
             self._attributes = dict(attributes)
 
@@ -164,7 +183,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##                
-    def check_unique_ID(self, unique_id):
+    def check_unique_ID(self, unique_id: str) -> bool:
         """
         Function that checks if a given unique ID is found. Note that this 
         function is not needed for testing if a unique_ID is present if the 
@@ -191,7 +210,7 @@ class Proteome:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def proteins(self):
+    def proteins(self) -> list[str]:
         """
         Returns a list of unique_IDs that correspond to the proteins in 
         this Proteome. NOTE this returns a list of the IDs, not the actual 
@@ -212,7 +231,16 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##
-    def protein(self, unique_ID, safe=True):
+    @overload
+    def protein(self, unique_ID: str, safe: Literal[True] = True) -> Protein: ...
+
+    @overload
+    def protein(self, unique_ID: str, safe: Literal[False]) -> Protein | None: ...
+
+    @overload
+    def protein(self, unique_ID: str, safe: bool) -> Protein | None: ...
+
+    def protein(self, unique_ID: str, safe: bool = True) -> Protein | None:
         """
         Returns the ``Protein`` object associated with the passed unique_ID. 
         If there is no Protein associated with the provided unique_ID then 
@@ -253,7 +281,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##
-    def add_protein(self, sequence, name, unique_ID, attributes=None, force_overwrite=False):
+    def add_protein(self, sequence: str, name: str, unique_ID: str, attributes: dict[str, Any] | None = None, force_overwrite: bool = False) -> None:
         """
         Function that allows the user to add a new protein to a Proteomes 
         in an ad-hoc fashion. In general most of the time it will make 
@@ -275,7 +303,9 @@ class Proteome:
         
         unique_ID : string
             String corresponding to a unique_ID associated with some 
-            protein (cast to a string).
+            protein (cast to a string). Cannot be empty, start or end with
+            whitespace, or start with '#', as such a unique_ID could not be
+            read back from a SHEPHARD file.
 
         attributes : dict (default = None)
             The attributes dictionary provides a key-value pairing for 
@@ -298,10 +328,15 @@ class Proteome:
 
         """
         
+        self.__check_sequence_and_unique_ID(sequence, unique_ID)
+
         unique_ID_str = str(unique_ID)
 
+        # note this is a truthiness test (as it is in add_proteins); 
+        # previously it was 'is False', so force_overwrite=0 or None silently
+        # over-wrote the existing Protein
         if unique_ID_str in self._records:
-            if force_overwrite is False:
+            if not force_overwrite:
                 raise ProteomeException(f'Non-unique unique_ID passed [{unique_ID_str}]')
 
         # note we cast sequence and name to str, exactly as the protein 
@@ -312,7 +347,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##        
-    def add_proteins(self, input_list, force_overwrite=False):
+    def add_proteins(self, input_list: list[dict[str, Any]] | list[Protein], force_overwrite: bool = False) -> None:
         r"""
         Function that allows the user to add a multiple new proteins using 
         either a list of protein dictionaries (described below) or a list 
@@ -377,13 +412,15 @@ class Proteome:
         if len(input_list) == 0:
             return
 
-        # if we're using a list of protein dictionaries
+        # if we're using a list of protein dictionaries (the casts here and
+        # below are for the type checker only, which cannot tell that the
+        # all(isinstance(...)) test has established what the list holds)
         if all(isinstance(i, dict) for i in input_list):
-            self._add_proteins_dict(input_list, force_overwrite)
+            self._add_proteins_dict(cast('list[dict[str, Any]]', input_list), force_overwrite)
 
         # if we're using a list of Protein objects
         elif all(isinstance(i, Protein) for i in input_list):
-            self._add_proteins_Protein(input_list, force_overwrite)
+            self._add_proteins_Protein(cast('list[Protein]', input_list), force_overwrite)
 
         else:
             type_list = sorted(set(type(i).__name__ for i in input_list))
@@ -393,7 +430,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##        
-    def _add_proteins_dict(self, input_list, force_overwrite=False):
+    def _add_proteins_dict(self, input_list: list[dict[str, Any]], force_overwrite: bool = False) -> None:
         """
         Internal function that mirrors add_proteins() but operates if every
         element in the input_list is a dictionary.
@@ -441,6 +478,7 @@ class Proteome:
         for entry in input_list:
         
             try:
+                self.__check_sequence_and_unique_ID(entry['sequence'], entry['unique_ID'])
                 sequence       = str(entry['sequence'])
                 name           = str(entry['name'])
                 unique_ID      = str(entry['unique_ID'])
@@ -466,7 +504,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##        
-    def _add_proteins_Protein(self, input_list, force_overwrite=False):
+    def _add_proteins_Protein(self, input_list: list[Protein], force_overwrite: bool = False) -> None:
         """
         Internal function that mirrors add_proteins() but operates if every
         element in the input_list is a Protein object.
@@ -494,79 +532,228 @@ class Proteome:
         
         """
         
-        # check for duplicate unique_IDs BEFORE adding anything, so the
-        # Proteome is not left half-populated
+        # check every unique_ID is usable, and for duplicate unique_IDs, BEFORE 
+        # adding anything, so the Proteome is not left half-populated. Note 
+        # the unique_ID of a Protein that was built directly (rather than by a
+        # Proteome) has not been checked before
+        for entry in input_list:
+            self.__check_sequence_and_unique_ID(entry.sequence, entry.unique_ID)
+
         self.__check_new_unique_IDs([entry.unique_ID for entry in input_list], force_overwrite)
 
-        # for each protein entry in the input list
+        # Proteins already in this Proteome that are about to be over-written
+        # (which can only happen with force_overwrite). Their annotations are
+        # removed from the book-keeping BEFORE the new Proteins are built, 
+        # because building a new Protein updates the book-keeping as it goes; 
+        # if the old Protein were still counted a replacement carrying (say) 
+        # a symbols Track called 'x' would be rejected when the Protein it 
+        # replaces holds the only values Track called 'x'
+        replaced_proteins = {}
         for entry in input_list:
-            
-            unique_ID = entry.unique_ID
+            if entry.unique_ID in self._records:
+                replaced_proteins[entry.unique_ID] = self._records[entry.unique_ID]
+
+        for old_protein in replaced_proteins.values():
+            self.__forget_protein_annotations(old_protein)
+
+        # build EVERY new Protein before storing any of them, so if copying 
+        # one fails part-way through the list the Proteome is left exactly 
+        # as it was
+        new_proteins: dict[str, Protein | None] = {}
+        reference_memos: dict[int, dict[int, Any]] = {}
+
+        try:
+            for entry in input_list:
+
+                # the same unique_ID twice in the list (again, only possible
+                # with force_overwrite) means the later entry wins, so the
+                # earlier copy is discarded. The key is kept (as None) so 
+                # the Protein keeps its position in the Proteome
+                superseded_protein = new_proteins.get(entry.unique_ID, None)
+                if superseded_protein is not None:
+                    self.__forget_protein_annotations(superseded_protein)
+                    new_proteins[entry.unique_ID] = None
+
+                new_proteins[entry.unique_ID] = self.__copy_protein(entry, reference_memos)
+
+        except Exception:
+
+            # undo everything: forget the copies built so far and put the 
+            # annotations of the Proteins we were going to replace back
+            for new_protein in new_proteins.values():
+                if new_protein is not None:
+                    self.__forget_protein_annotations(new_protein)
+
+            for old_protein in replaced_proteins.values():
+                self.__count_protein_annotations(old_protein)
+
+            raise
+
+        # everything built, so we can now store the new Proteins... (the cast
+        # is for the type checker only: a value is only None while the copy
+        # that supersedes it is being built, so none are None by this point)
+        for unique_ID in new_proteins:
+            self._records[unique_ID] = cast(Protein, new_proteins[unique_ID])
+
+        # ...and cut the Proteins they replaced loose
+        for old_protein in replaced_proteins.values():
+            self.__detach_protein(old_protein)
 
 
-            ##
-            ## New protein is fully created and all complex data types are copied, so this
-            ## new protein is a completely distinct entity to the protein in the original
-            ## input list. This avoids any possible issues with cross-referencing back against
-            ## old data structures and keeps things clean. Also ensures that the new proteome
-            ## has updated unique sites and unique domains lists in the usual way. Basically
-            ## this is the most appropritae way to add an existing protein to a new proteome
-            ##
-            # create new protein
-            new_protein = Protein(entry.sequence, entry.name, self, entry.unique_ID)
+    ## ------------------------------------------------------------------------
+    ##
+    def __copy_protein(self, entry: Protein, reference_memos: dict[int, dict[int, Any]]) -> Protein:
+        """
+        INTERNAL FUNCTION (not for public API use)
 
-            # note that building the new Protein's annotations updates this
-            # Proteome's book-keeping as we go, so if anything goes wrong
-            # part-way through we have to undo those updates before 
-            # re-raising, otherwise (for example) a domain type from a Protein
-            # that was never added would linger in unique_domain_types
-            try:
+        Builds a new Protein in this Proteome that is a copy of the passed
+        Protein, including its attributes, Domains, Sites and Tracks. The new
+        Protein is a completely distinct object from the one it was copied 
+        from, so changing one does not affect the other.
 
-                # update attributes
-                for a in entry.attributes:
-                    new_protein.add_attribute(a, copy.deepcopy(entry.attribute(a)))
+        Note that building the new Protein's annotations updates this 
+        Proteome's book-keeping, but the Protein is NOT stored in the 
+        Proteome - that is left to the calling function. If anything goes 
+        wrong the book-keeping updates are undone before the exception is
+        raised.
 
-                # update domains. Note autoname=True so that a Protein 
-                # carrying several perfectly-overlapping domains of the same 
-                # type (i.e. ones that were themselves added with 
-                # autoname=True) can still be copied; the domains are copied
-                # in their original order, so they get the same names
-                for d in entry.domains:
-                    new_protein.add_domain(d.start, d.end, d.domain_type, copy.deepcopy(d._attributes), autoname=True)
+        Parameters
+        ---------------
+        entry : shephard.protein.Protein
+            The Protein to copy. This can be from any Proteome.
 
-                # update sites
-                for s in entry.sites:
-                    new_protein.add_site(s.position, s.site_type, s.symbol, s.value, copy.deepcopy(s._attributes))
+        reference_memos : dict
+            Cache used by __copy_attributes(). An empty dictionary should
+            be created by the calling function and passed in for every 
+            Protein copied in the same operation.
 
-                # update tracks
-                for t in entry.tracks:
+        Returns
+        ---------------
+        shephard.protein.Protein
+            The new Protein.
 
-                    # use the track_type rather than the truthiness of the
-                    # values list so that an all-zero / empty values track is
-                    # still correctly copied as a values track
-                    #
-                    # Note we can get away with a shallow copy of the track data
-                    # because we know these tracks will only have ints or chars in
-                    # their elements, which are appropriately copied by a shallow
-                    # copy. The attributes, in contrast, can be arbitrary objects,
-                    # so those are deep copied (as they are for Domains and Sites)
-                    if t.track_type == 'values':
-                        new_protein.add_track(t.name, t.values.copy(), None, attributes=copy.deepcopy(t._attributes))
-                    else:
-                        new_protein.add_track(t.name, None, t.symbols.copy(), attributes=copy.deepcopy(t._attributes))
+        Raises
+        ---------------
+        shephard.exceptions.ProteomeException
+            If the Protein cannot be copied.
 
-            except Exception:
-                self.__forget_protein_annotations(new_protein)
-                raise
+        """
 
-            self.__set_record(unique_ID, new_protein)
-           
-            
+        new_protein = Protein(entry.sequence, entry.name, self, entry.unique_ID)
+
+        def copy_attributes(attributes: dict[Any, Any]) -> dict[Any, Any]:
+            return self.__copy_attributes(attributes, entry.proteome, reference_memos)
+
+        try:
+
+            new_protein._attributes = copy_attributes(entry._attributes)
+
+            # Domains are built directly (rather than with add_domain()) so 
+            # each keeps the name it has in the original Protein. add_domain()
+            # always generates the name, so would lose a name set with 
+            # Domain.update_domain_name(). Domain names are unique within a 
+            # Protein, so they cannot clash here
+            for d in entry.domains:
+                new_protein._domains[d.domain_name] = Domain(d.start, d.end, new_protein, d.domain_type, d.domain_name, attributes=copy_attributes(d._attributes))
+
+            for s in entry.sites:
+                new_protein.add_site(s.position, s.site_type, s.symbol, s.value, copy_attributes(s._attributes))
+
+            for t in entry.tracks:
+
+                # use the track_type rather than the truthiness of the
+                # values list so that an all-zero / empty values track is
+                # still correctly copied as a values track
+                #
+                # Note we can get away with a shallow copy of the track data
+                # because track elements are floats or strings, which a 
+                # shallow copy copies appropriately
+                #
+                # The casts are for the type checker only: a values track
+                # always has values and a symbols track always has symbols,
+                # but Track.values and Track.symbols are each typed as
+                # possibly None (for a Track of the other type)
+                if t.track_type == 'values':
+                    new_protein.add_track(t.name, cast('list[float]', t.values).copy(), None, attributes=copy_attributes(t._attributes))
+                else:
+                    new_protein.add_track(t.name, None, cast('list[str]', t.symbols).copy(), attributes=copy_attributes(t._attributes))
+
+        except ShephardException:
+            self.__forget_protein_annotations(new_protein)
+            raise
+
+        # anything else is most likely an attribute value that cannot be 
+        # copied (e.g. a generator or an open file)
+        except Exception as error:
+            self.__forget_protein_annotations(new_protein)
+            raise ProteomeException(f'Unable to copy protein [{entry.unique_ID}] into the Proteome: {type(error).__name__}: {error}') from error
+
+        return new_protein
+
+
+    ## ------------------------------------------------------------------------
+    ##
+    def __copy_attributes(self, attributes: dict[Any, Any], source_proteome: Proteome, reference_memos: dict[int, dict[int, Any]]) -> dict[Any, Any]:
+        """
+        INTERNAL FUNCTION (not for public API use)
+
+        Returns a deep copy of an attributes dictionary, so the copy shares
+        no mutable data with the original.
+
+        The exception is the Proteome the attributes come from and the 
+        Proteins in it. These are kept by reference: an attribute holding a 
+        Protein (e.g. a binding partner) still points at that same Protein 
+        in the copy. Without this, copy.deepcopy() follows the Protein back
+        to its Proteome and silently clones the entire Proteome for every
+        such attribute.
+
+        Parameters
+        ---------------
+        attributes : dict
+            The attributes dictionary to copy.
+
+        source_proteome : shephard.proteome.Proteome
+            The Proteome the attributes come from.
+
+        reference_memos : dict
+            Cache that maps id(source_proteome) to the dictionary of objects
+            kept by reference. This is built the first time it is needed 
+            and re-used for every later call with the same reference_memos.
+
+        Returns
+        ---------------
+        dict
+            The copied attributes dictionary.
+
+        """
+
+        # by far the most common case, and no deep copy is needed
+        if all(isinstance(value, _IMMUTABLE_SCALAR_TYPES) for value in attributes.values()):
+            return dict(attributes)
+
+        kept_by_reference = reference_memos.get(id(source_proteome), None)
+
+        if kept_by_reference is None:
+
+            # copy.deepcopy() looks objects up in its memo dictionary by id,
+            # and returns what it finds there rather than making a copy
+            kept_by_reference = {id(source_proteome): source_proteome}
+            for protein in source_proteome._records.values():
+                kept_by_reference[id(protein)] = protein
+
+            reference_memos[id(source_proteome)] = kept_by_reference
+
+        # deepcopy writes every object it copies into the memo, so each call
+        # gets its own empty dictionary in front of the shared one
+        #
+        # the type: ignore is because the type stubs declare the memo as a
+        # dict, but deepcopy only needs a mutable mapping (so a ChainMap works)
+        return copy.deepcopy(attributes, ChainMap({}, kept_by_reference))  # type: ignore[arg-type]
 
 
     ## ------------------------------------------------------------------------
     ##        
-    def remove_protein(self, unique_ID, safe=True):
+    def remove_protein(self, unique_ID: str, safe: bool = True) -> None:
         """
         Function that removes a given protein from the Proteome based on the
         passed unique_ID. If the passed unique_ID does not exist then this 
@@ -600,8 +787,10 @@ class Proteome:
             # Proteome's book-keeping - previously these lingered, so (for 
             # example) unique_domain_types still listed a domain type after 
             # every Protein carrying it had been removed
-            self.__forget_protein_annotations(self._records[unique_ID_str])
+            removed_protein = self._records[unique_ID_str]
+            self.__forget_protein_annotations(removed_protein)
             del self._records[unique_ID_str]
+            self.__detach_protein(removed_protein)
         else:
             if safe:
                 raise ProteomeException(f'Passed unique_ID [{unique_ID_str}] not found in this proteome')
@@ -609,7 +798,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##
-    def __check_new_unique_IDs(self, unique_IDs, force_overwrite):
+    def __check_new_unique_IDs(self, unique_IDs: list[str], force_overwrite: bool) -> None:
         """
         INTERNAL FUNCTION (not for public API use)
 
@@ -644,7 +833,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##
-    def __set_record(self, unique_ID, new_protein):
+    def __set_record(self, unique_ID: str, new_protein: Protein) -> None:
         """
         INTERNAL FUNCTION (not for public API use)
 
@@ -668,15 +857,16 @@ class Proteome:
 
         old_protein = self._records.get(unique_ID, None)
 
+        self._records[unique_ID] = new_protein
+
         if old_protein is not None and old_protein is not new_protein:
             self.__forget_protein_annotations(old_protein)
-
-        self._records[unique_ID] = new_protein
+            self.__detach_protein(old_protein)
 
 
     ## ------------------------------------------------------------------------
     ##
-    def __forget_protein_annotations(self, protein):
+    def __forget_protein_annotations(self, protein: Protein) -> None:
         """
         INTERNAL FUNCTION (not for public API use)
 
@@ -704,12 +894,123 @@ class Proteome:
 
         for t in protein._tracks.values():
             self._Protein__decrement_track_names(t.name)
-            
+
+
+    ## ------------------------------------------------------------------------
+    ##
+    def __count_protein_annotations(self, protein: Protein) -> None:
+        """
+        INTERNAL FUNCTION (not for public API use)
+
+        The reverse of __forget_protein_annotations(): increments the 
+        Proteome's domain type, site type, and track name book-keeping for 
+        every annotation on the passed Protein.
+
+        Parameters
+        ---------------
+        protein : shephard.protein.Protein
+            Protein whose annotations are being counted.
+
+        Returns
+        ---------------
+        None
+
+        """
+
+        for d in protein._domains.values():
+            self._Domain__update_domain_types(d.domain_type)
+
+        for position in protein._sites:
+            for site in protein._sites[position]:
+                self._Site__update_site_types(site.site_type)
+
+        for t in protein._tracks.values():
+            self._Track__update_track_names(t.name, t.track_type)
+
+
+    ## ------------------------------------------------------------------------
+    ##
+    def __detach_protein(self, protein: Protein) -> None:
+        """
+        INTERNAL FUNCTION (not for public API use)
+
+        Cuts a Protein that has been removed from (or over-written in) this
+        Proteome loose, by making it the only Protein in a new Proteome of 
+        its own. The Protein's annotations must already have been removed 
+        from this Proteome's book-keeping with __forget_protein_annotations().
+
+        This matters because a Protein tells its Proteome every time an 
+        annotation is added or removed. If a removed Protein carried on 
+        pointing at this Proteome, anything still holding that Protein 
+        could add domain types, site types and track names to a Proteome 
+        the Protein is no longer in, or remove ones that belong to Proteins
+        that are. 
+
+        Parameters
+        ---------------
+        protein : shephard.protein.Protein
+            The Protein being detached.
+
+        Returns
+        ---------------
+        None
+
+        """
+
+        new_home = Proteome()
+        new_home._records[protein.unique_ID] = protein
+        new_home.__count_protein_annotations(protein)
+        protein._proteome = new_home
+
+
+    ## ------------------------------------------------------------------------
+    ##
+    def __check_sequence_and_unique_ID(self, sequence: object, unique_ID: object) -> None:
+        """
+        INTERNAL FUNCTION (not for public API use)
+
+        Checks the sequence and unique_ID for a Protein that is about to be
+        added are usable. Both are cast to strings when the Protein is built,
+        so without this check a missing value (None) becomes the four-residue 
+        sequence 'None', or the unique_ID 'None'.
+
+        Parameters
+        ---------------
+        sequence : unknown
+            The sequence passed for the new Protein.
+
+        unique_ID : unknown
+            The unique_ID passed for the new Protein.
+
+        Returns
+        ---------------
+        None
+
+        Raises
+        ---------------
+        shephard.exceptions.ProteomeException
+            If the sequence is None, or the unique_ID is None, an empty
+            (or whitespace-only) string, or a string that could not be 
+            written to a SHEPHARD file and read back (one that starts or 
+            ends with whitespace, or starts with '#').
+
+        """
+
+        if unique_ID is None or len(str(unique_ID).strip()) == 0:
+            raise ProteomeException('A protein unique_ID cannot be None or an empty string')
+
+        # the unique_ID must be one that can be written to (and read back 
+        # from) a SHEPHARD file
+        general_utilities.check_unique_ID_can_be_written(unique_ID, ProteomeException)
+
+        if sequence is None:
+            raise ProteomeException(f'The sequence for protein [{unique_ID}] cannot be None')
+
 
 
     ## ------------------------------------------------------------------------
     ##        
-    def remove_proteins(self, input_list, safe=True):
+    def remove_proteins(self, input_list: list[str], safe: bool = True) -> None:
         """
         Function that removes a given proteome from the Proteome based on
         the passed unique_ID. If the passed unique_ID does not exist then 
@@ -740,8 +1041,23 @@ class Proteome:
             raise ProteomeException(f'remove_proteins() expects a list of unique_IDs, but got the string [{input_list}]; use remove_protein() to remove a single protein')
 
         # note we take a copy, so passing (e.g.) self.proteins is safe
-        for unique_ID in list(input_list):
-            self.remove_protein(unique_ID, safe=safe)
+        try:
+            unique_IDs = list(input_list)
+        except TypeError:
+            raise ProteomeException(f'remove_proteins() expects a list of unique_IDs, but got an object of type [{type(input_list).__name__}]') from None
+
+        # check every unique_ID BEFORE removing anything, so a missing 
+        # unique_ID part-way through the list does not leave only some of 
+        # the proteins removed
+        if safe:
+            for unique_ID in unique_IDs:
+                if str(unique_ID) not in self._records:
+                    raise ProteomeException(f'Passed unique_ID [{unique_ID}] not found in this proteome (no proteins were removed)')
+
+        # safe=False here because (with safe=True) every unique_ID is known
+        # to be present, other than one passed twice, which is harmless
+        for unique_ID in unique_IDs:
+            self.remove_protein(unique_ID, safe=False)
             
 
 
@@ -756,7 +1072,7 @@ class Proteome:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def attributes(self):
+    def attributes(self) -> list[Any]:
         """
         Provides a list of the keys associated with every attribute associated
         with this protein.
@@ -773,7 +1089,7 @@ class Proteome:
     
     ## ------------------------------------------------------------------------
     ##
-    def attribute(self, name, safe=True):
+    def attribute(self, name: str, safe: bool = True) -> Any:
 
         """
         Function that returns a specific attribute as defined by the name. 
@@ -802,7 +1118,7 @@ class Proteome:
         """
 
         # if name is in the _atributes dictionary the  return
-        if name in self._attributes:
+        if general_utilities.is_hashable(name) and name in self._attributes:
             return self._attributes[name]
         else:
 
@@ -818,7 +1134,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##
-    def add_attribute(self, name, val, safe=True):
+    def add_attribute(self, name: str, val: Any, safe: bool = True) -> None:
         """
         Function that adds an attribute. Note that if safe is true, 
         this function will raise an exception if the attribute is 
@@ -829,7 +1145,9 @@ class Proteome:
         ----------------
 
         name : str
-            The parameter name that will be used to identify it
+            The parameter name that will be used to identify it. Cannot be
+            empty, or start or end with whitespace, as such a name could
+            not be read back from a SHEPHARD file.
 
         val : <anything>
             An object or primitive we wish to associate with this 
@@ -847,15 +1165,23 @@ class Proteome:
         """
 
         if safe:
-            if name in self._attributes:
+            if general_utilities.is_hashable(name) and name in self._attributes:
                 raise ProteomeException(f"Trying to add attribute [{name}={val}] to Proteome [{self!s}] but this attribute is already set.\nPossible options are: {self._attributes.keys()!s}")
                 
-        self._attributes[name] = val        
+        # attributes are stored in a dictionary, so the name must be hashable
+        if not general_utilities.is_hashable(name):
+            raise ProteomeException(f'An attribute name must be hashable (e.g. a string), but got an object of type [{type(name).__name__}]')
+
+        # the name must be one that can be written to (and read back from) a
+        # SHEPHARD file
+        general_utilities.check_name_can_be_written(name, ProteomeException, 'An attribute name')
+
+        self._attributes[name] = val
         
 
     ## ------------------------------------------------------------------------
     ##
-    def remove_attribute(self, name, safe=True):
+    def remove_attribute(self, name: str, safe: bool = True) -> None:
         """
         Function that removes a given attribute from the Proteome based on the 
         passed attribute name. If the passed attribute does not exist or is not 
@@ -882,7 +1208,7 @@ class Proteome:
             
         """
 
-        if name not in self._attributes:
+        if not general_utilities.is_hashable(name) or name not in self._attributes:
             if safe:
                 raise ProteomeException(f'Passed attribute [{name}] not found in {self}')
         else:
@@ -899,7 +1225,7 @@ class Proteome:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def domains(self):
+    def domains(self) -> list[Domain]:
         """
         Function that returns a list of all domain objects associated with
         the Proteome. 
@@ -927,7 +1253,7 @@ class Proteome:
     ## ------------------------------------------------------------------------
     ##                
     @property
-    def unique_domain_types(self):
+    def unique_domain_types(self) -> list[str]:
         """
         Returns the list of unique Domain types associated with this Proteome.
 
@@ -952,7 +1278,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_domains_by_type(self, domain_type, perfect_match=True):
+    def get_domains_by_type(self, domain_type: str, perfect_match: bool = True) -> list[Domain]:
         """
         Function that returns a list of domains from all proteins that matched against
         a specific domain type name. 
@@ -991,7 +1317,7 @@ class Proteome:
     ## ------------------------------------------------------------------------
     ##                
     @property
-    def sites(self):
+    def sites(self) -> list[Site]:
         """
         Function that returns a list of all Site objects associated with 
         the Proteome. 
@@ -1018,7 +1344,7 @@ class Proteome:
     ## ------------------------------------------------------------------------
     ##                
     @property
-    def unique_site_types(self):
+    def unique_site_types(self) -> list[str]:
         """
         Returns the list of unique Site types associated with this Proteome.
 
@@ -1042,7 +1368,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_sites_by_type(self, site_types):
+    def get_sites_by_type(self, site_types: str | list[str]) -> list[Site]:
         """
         Function that returns a list of sites from all proteins that matched against
         a specific site type name or set of site type names.
@@ -1081,7 +1407,7 @@ class Proteome:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def tracks(self):
+    def tracks(self) -> list[Track]:
         """
         Function that returns a list of all Track objects associated with
         the Proteome.
@@ -1107,7 +1433,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_tracks_by_name(self, track_name):
+    def get_tracks_by_name(self, track_name: str) -> list[Track]:
         """
         Function that returns a list of tracks from all proteins that match
         a specific track name.
@@ -1136,7 +1462,7 @@ class Proteome:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def unique_track_names(self):
+    def unique_track_names(self) -> list[str]:
         """
         Returns the list of unique Track names associated with this Proteome.
 
@@ -1162,7 +1488,7 @@ class Proteome:
     ## ------------------------------------------------------------------------
     ##                
     @property
-    def track_names_to_track_type(self):
+    def track_names_to_track_type(self) -> dict[str, str]:
         """
         Returns a (copy of a) dictionry that maps track name to track type. 
         We return a copy so there's no way we can accidentally break the 
@@ -1187,7 +1513,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##                
-    def __len__(self):
+    def __len__(self) -> int:
         """
         The length of the Proteome is defined as the number of proteins 
         in it.
@@ -1207,7 +1533,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##                
-    def __repr__(self):
+    def __repr__(self) -> str:
         """
         Provides a nice representation of the Proteome
         
@@ -1228,7 +1554,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##                
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Protein]:
         """
         Allows a Proteome object to act as a generator that yields actual 
         proteins, so the syntax
@@ -1244,17 +1570,25 @@ class Proteome:
 
         """
 
-        for i in self._records:
-            yield self._records[i]
+        # note we iterate over a copy of the list of Proteins, so proteins can
+        # be added or removed inside the loop
+        for protein in list(self._records.values()):
+            yield protein
 
     ## ------------------------------------------------------------------------
     ##                
-    def __contains__(self, m):
+    def __contains__(self, m: object) -> bool:
         """
         Enables the syntax X in Proteome to be used, where X can be 
         either a unique ID or a Protein object. Note that (as with 
         ``Proteome.protein()``) an integer unique_ID is cast to a string, so
         ``0 in P`` is True if a protein has the unique_ID '0'.
+
+        Note that a Protein object is tested by its unique_ID, so 
+        ``protein in P`` is True if the Proteome has a protein with the 
+        same unique_ID, even if that is a different Protein object (e.g. 
+        one from another Proteome). To test for the exact object use
+        ``P.protein(protein.unique_ID, safe=False) is protein``.
 
         .. code-block:: python
 
@@ -1275,8 +1609,14 @@ class Proteome:
             return False
 
     ## ------------------------------------------------------------------------
-    ##                        
-    def __getitem__(self, key):
+    ##
+    @overload
+    def __getitem__(self, key: SupportsIndex) -> Protein: ...
+
+    @overload
+    def __getitem__(self, key: slice) -> list[Protein]: ...
+
+    def __getitem__(self, key: SupportsIndex | slice) -> Protein | list[Protein]:
         """
         Allows slicing index into Proteome to retrieve subsets of protein.
         Indexing follows the standard Python conventions, so negative
@@ -1325,7 +1665,12 @@ class Proteome:
             # islice cannot take negative values, so we only use the lazy path
             # when every element of the slice is non-negative (by far the most
             # common case) and otherwise fall back to standard list slicing
-            if all(i is None or i >= 0 for i in (key.start, key.stop, key.step)):
+            # (islice also rejects anything that is not an int, or is larger 
+            # than sys.maxsize, both of which list slicing deals with)
+            def islice_can_take(i: object) -> bool:
+                return i is None or (isinstance(i, int) and 0 <= i <= sys.maxsize)
+
+            if all(islice_can_take(i) for i in (key.start, key.stop, key.step)):
                 return list(islice(self._records.values(), key.start, key.stop, key.step))
 
             return list(self._records.values())[key]
@@ -1336,7 +1681,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##                
-    def _Domain__update_domain_types(self, domain_type):
+    def _Domain__update_domain_types(self, domain_type: str) -> None:
         """
         INTERNAL FUNCTION (not for public API use)
 
@@ -1368,7 +1713,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##                
-    def _Protein__decrement_domain_types(self, domain_type):
+    def _Protein__decrement_domain_types(self, domain_type: str) -> None:
         """
         INTERNAL FUNCTION (not for public API use)
         
@@ -1379,7 +1724,7 @@ class Proteome:
 
         Parameters
         ----------------
-        track_name : string
+        domain_type : string
             String that defines a Domain type
 
         Returns
@@ -1404,7 +1749,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##                
-    def _Track__update_track_names(self, track_name, track_type):
+    def _Track__update_track_names(self, track_name: str, track_type: str) -> None:
         """
         INTERNAL FUNCTION (not for public API use)
         
@@ -1446,7 +1791,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##                
-    def _Protein__decrement_track_names(self, track_name):
+    def _Protein__decrement_track_names(self, track_name: str) -> None:
         """
         INTERNAL FUNCTION (not for public API use)
         
@@ -1485,7 +1830,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##                
-    def _Site__update_site_types(self, site_type):
+    def _Site__update_site_types(self, site_type: str) -> None:
         """
         INTERNAL FUNCTION (not for public API use).
 
@@ -1521,7 +1866,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##                
-    def _Protein__decrement_site_types(self, site_type):
+    def _Protein__decrement_site_types(self, site_type: str) -> None:
         """
         INTERNAL FUNCTION (not for public API use)
 
@@ -1532,7 +1877,7 @@ class Proteome:
 
         Parameters
         ----------------
-        track_name : string
+        site_type : string
             String that defines a site type
 
         Returns
@@ -1557,7 +1902,7 @@ class Proteome:
 
     ## ------------------------------------------------------------------------
     ##                
-    def __build_diagnosis_string_proteome_construction(self, entry):
+    def __build_diagnosis_string_proteome_construction(self, entry: dict[str, Any]) -> str:
         """
         INTERNAL FUNCTION (not for public API use)
         

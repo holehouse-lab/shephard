@@ -6,10 +6,16 @@
 ##
 
 
+from __future__ import annotations
+
 import inspect
+from typing import TYPE_CHECKING, Any
 
 from shephard.exceptions import APIException, ProteinException
 from shephard.interfaces import interface_tools
+
+if TYPE_CHECKING:
+    from shephard.proteome import Proteome
 
 ## Note we deliberately do NOT import metapredict (or run a prediction) here.
 ## Importing metapredict pulls in PyTorch, which takes several seconds, and
@@ -19,12 +25,12 @@ from shephard.interfaces import interface_tools
 ## API functions is actually called. 'meta' is set to None if metapredict is
 ## not installed.
 _NOT_LOADED = object()
-meta = _NOT_LOADED
+meta: Any = _NOT_LOADED
 
 
 ## ------------------------------------------------------------------------
 ##
-def _check_metapredict():
+def _check_metapredict() -> None:
     """
     Internal function that imports metapredict (if it has not been imported
     already) and ensures it is installed and is a version we can work with.
@@ -58,7 +64,7 @@ def _check_metapredict():
 
 ## ------------------------------------------------------------------------
 ##
-def _predict(proteome, **kwargs):
+def _predict(proteome: Proteome, **kwargs: Any) -> tuple[dict[str, str], dict[str, Any]]:
     """
     Internal function that runs a batch metapredict prediction over every
     protein in the Proteome, re-raising any error from metapredict as an 
@@ -101,7 +107,38 @@ def _predict(proteome, **kwargs):
 
 ## ------------------------------------------------------------------------
 ##
-def _check_for_clashes(proteome, uid2domains, track_name):
+def _check_names(names: dict[str, str]) -> None:
+    """
+    INTERNAL FUNCTION (not for public API use)
+
+    Checks the Track and Domain names passed to one of the annotation 
+    functions are usable, BEFORE anything is predicted or added. A missing 
+    or empty name is otherwise only found when the first Track or Domain 
+    is added, which is after the (slow) prediction and can be part-way 
+    through annotating the Proteome.
+
+    Parameters
+    -----------------
+    names : dict
+        Dictionary mapping the name of each argument to the value passed 
+        for it.
+
+    Returns
+    -----------------
+    None
+        No return type, but raises an APIException if any name is None or 
+        an empty (or whitespace-only) string.
+
+    """
+
+    for (argument, value) in names.items():
+        if value is None or len(str(value).strip()) == 0:
+            raise APIException(f'{argument} cannot be None or an empty string; nothing has been added')
+
+
+## ------------------------------------------------------------------------
+##
+def _check_for_clashes(proteome: Proteome, uid2domains: dict[str, list[tuple[int, int, str]]], track_name: str | None) -> None:
     """
     Internal function that checks - BEFORE anything is added - that none of 
     the Domains or Tracks about to be added already exist, so that with 
@@ -142,7 +179,7 @@ def _check_for_clashes(proteome, uid2domains, track_name):
 
 ## ------------------------------------------------------------------------
 ##
-def _planned_domains(D, uid2seq, name, annotate_folded_domains, folded_domain_name):
+def _planned_domains(D: dict[str, Any], uid2seq: dict[str, str], name: str, annotate_folded_domains: bool, folded_domain_name: str) -> dict[str, list[tuple[int, int, str]]]:
     """
     Internal function that converts metapredict's (0-indexed, half-open)
     domain boundaries into the (1-indexed, inclusive) Domains that will be
@@ -166,12 +203,12 @@ def _planned_domains(D, uid2seq, name, annotate_folded_domains, folded_domain_na
 
 ## ------------------------------------------------------------------------
 ##
-def annotate_proteome_with_disorder_track(proteome,                                       
-                                          name='disorder',
-                                          device=None,
-                                          version=3,                                          
-                                          show_progress_bar=True,
-                                          safe=True):
+def annotate_proteome_with_disorder_track(proteome: Proteome,
+                                          name: str = 'disorder',
+                                          device: int | str | None = None,
+                                          version: int = 3,
+                                          show_progress_bar: bool = True,
+                                          safe: bool = True) -> None:
 
     """
     Function that annotates a proteome with disorder Tracks 
@@ -232,6 +269,7 @@ def annotate_proteome_with_disorder_track(proteome,
 
     """
     _check_metapredict()
+    _check_names({'name': name})
 
     (uid2seq, D) = _predict(proteome, device=device, show_progress_bar=show_progress_bar, version=version)
 
@@ -245,15 +283,15 @@ def annotate_proteome_with_disorder_track(proteome,
 
 ## ------------------------------------------------------------------------
 ##
-def annotate_proteome_with_disordered_domains(proteome,
-                                              name='IDR',
-                                              disorder_threshold=None,
-                                              annotate_folded_domains=False,
-                                              folded_domain_name = 'FD',
-                                              device=None,
-                                              version=3,                                                                                        
-                                              show_progress_bar=True,
-                                              safe=True):
+def annotate_proteome_with_disordered_domains(proteome: Proteome,
+                                              name: str = 'IDR',
+                                              disorder_threshold: float | None = None,
+                                              annotate_folded_domains: bool = False,
+                                              folded_domain_name: str = 'FD',
+                                              device: int | str | None = None,
+                                              version: int = 3,
+                                              show_progress_bar: bool = True,
+                                              safe: bool = True) -> None:
     """
     Function that annotates a proteome with disordered
     Domains (IDRs) for every protein. 
@@ -339,6 +377,11 @@ def annotate_proteome_with_disordered_domains(proteome,
     
     _check_metapredict()
 
+    if annotate_folded_domains:
+        _check_names({'name': name, 'folded_domain_name': folded_domain_name})
+    else:
+        _check_names({'name': name})
+
     (uid2seq, D) = _predict(proteome, device=device, show_progress_bar=show_progress_bar, version=version, return_domains=True, disorder_threshold=disorder_threshold)
 
     planned = _planned_domains(D, uid2seq, name, annotate_folded_domains, folded_domain_name)
@@ -354,16 +397,16 @@ def annotate_proteome_with_disordered_domains(proteome,
 
 ## ------------------------------------------------------------------------
 ##
-def annotate_proteome_with_disorder_tracks_and_disordered_domains(proteome,
-                                                                  track_name='disorder',
-                                                                  domain_name='IDR',
-                                                                  disorder_threshold=None,
-                                                                  annotate_folded_domains=False,
-                                                                  folded_domain_name = 'FD',
-                                                                  device=None,
-                                                                  version=3,                                                                                        
-                                                                  show_progress_bar=True,
-                                                                  safe=True):
+def annotate_proteome_with_disorder_tracks_and_disordered_domains(proteome: Proteome,
+                                                                  track_name: str = 'disorder',
+                                                                  domain_name: str = 'IDR',
+                                                                  disorder_threshold: float | None = None,
+                                                                  annotate_folded_domains: bool = False,
+                                                                  folded_domain_name: str = 'FD',
+                                                                  device: int | str | None = None,
+                                                                  version: int = 3,
+                                                                  show_progress_bar: bool = True,
+                                                                  safe: bool = True) -> None:
     """
     Function that annotates a proteome with disorder Tracks and
     disorder Domains for every protein. 
@@ -458,6 +501,11 @@ def annotate_proteome_with_disorder_tracks_and_disordered_domains(proteome,
     """
     
     _check_metapredict()
+
+    if annotate_folded_domains:
+        _check_names({'track_name': track_name, 'domain_name': domain_name, 'folded_domain_name': folded_domain_name})
+    else:
+        _check_names({'track_name': track_name, 'domain_name': domain_name})
 
     # batch predict disorder annotations/scores
     (uid2seq, D) = _predict(proteome, device=device, show_progress_bar=show_progress_bar, version=version, return_domains=True, disorder_threshold=disorder_threshold)

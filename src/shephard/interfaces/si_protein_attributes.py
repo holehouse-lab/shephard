@@ -8,12 +8,33 @@ Contact: (alex.holehouse@wustl.edu, g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable
+from typing import Any, TYPE_CHECKING, TypeAlias
+
 from shephard.exceptions import InterfaceException
-from . import interface_tools 
+from . import interface_tools
 from shephard.exceptions import ProteinException
 import shephard.exceptions as shephard_exceptions
 
+if TYPE_CHECKING:
+    from shephard.protein import Protein
+    from shephard.proteome import Proteome
+
 MAX_BAD_COUNT  = 10
+
+# a protein attributes dictionary as read from a SHEPHARD Protein attributes
+# file: maps a unique_ID to a list of attribute dictionaries (one per line in
+# the file), where both the attribute names and values are strings
+ParsedProteinAttributesDictionary: TypeAlias = dict[str, list[dict[str, str]]]
+
+# a protein attributes dictionary as taken by the functions that add or write
+# protein attributes: maps a unique_ID to EITHER a list of attribute
+# dictionaries (as above, but the values can be anything) OR a single
+# attribute dictionary
+ProteinAttributesDictionary: TypeAlias = dict[str, list[dict[str, Any]]] | dict[str, dict[str, Any]]
 
 class _ProteinAttributesInterface:
 
@@ -24,7 +45,7 @@ class _ProteinAttributesInterface:
     
     """
 
-    def __init__(self, filename, delimiter='\t', skip_bad=True, preauthorized_uids=None):
+    def __init__(self, filename: str | os.PathLike[str], delimiter: str = '\t', skip_bad: bool = True, preauthorized_uids: Iterable[str] | None = None) -> None:
         r"""
         Expect files of the followin format:
 
@@ -66,7 +87,11 @@ class _ProteinAttributesInterface:
 
         # number of lines skipped because their unique_ID was not preauthorized
         # (used to warn when a file matches nothing in the Proteome)
-        self.n_unmatched = 0
+        self.n_unmatched: int = 0
+
+        # number of lines whose unique_ID WAS preauthorized, whether or not
+        # the rest of the line could then be parsed
+        self.n_matched: int = 0
 
         interface_tools.validate_delimiter(delimiter, 'reading a protein attributes file')
 
@@ -76,7 +101,7 @@ class _ProteinAttributesInterface:
         if preauthorized_uids is not None:
             preauthorized_uids = set(preauthorized_uids)
             
-        ID2ADs={}
+        ID2ADs: ParsedProteinAttributesDictionary={}
 
         linecount=0
         for line in content:
@@ -89,18 +114,25 @@ class _ProteinAttributesInterface:
 
             sline = interface_tools.split_line(line, delimiter)
 
+            # a line holding nothing but delimiters (e.g. a blank row in a
+            # spreadsheet export) is a blank line
+            if len(sline) == 0:
+                continue
+
             # try
             try:
                 unique_ID = sline[0].strip()
                 
+                if len(unique_ID) == 0:
+                    raise InterfaceException('unique_ID (column 1) is empty')
+
                 # check if UID associated with this line is found in the
                 # preauthorized list. If  not then skip this line
                 if preauthorized_uids is not None and unique_ID not in preauthorized_uids:
                     self.n_unmatched = self.n_unmatched + 1
                     continue
 
-                if len(unique_ID) == 0:
-                    raise InterfaceException('unique_ID (column 1) is empty')
+                self.n_matched = self.n_matched + 1
                 
                 # if some key/value pairs were included then parse these out one at a
                 # time. Note this sits INSIDE the try/except so a malformed attribute
@@ -130,7 +162,7 @@ class _ProteinAttributesInterface:
             else:
                 ID2ADs[unique_ID] = [attributes]
 
-        self.data = ID2ADs
+        self.data: ParsedProteinAttributesDictionary = ID2ADs
 
 
 
@@ -142,13 +174,13 @@ class _ProteinAttributesInterface:
 
 ## ------------------------------------------------------------------------
 ##
-def add_protein_attributes_from_file(proteome, 
-                                     filename, 
-                                     delimiter='\t', 
-                                     return_dictionary=False, 
-                                     safe=True, 
-                                     skip_bad=True, 
-                                     verbose=True):
+def add_protein_attributes_from_file(proteome: Proteome,
+                                     filename: str | os.PathLike[str],
+                                     delimiter: str = '\t',
+                                     return_dictionary: bool = False,
+                                     safe: bool = True,
+                                     skip_bad: bool = True,
+                                     verbose: bool = True) -> ParsedProteinAttributesDictionary | None:
     r"""
     Function that takes a correctly formatted 'protein attributes' file and 
     reads all attributes into the proteins in the passed proteome.
@@ -238,7 +270,7 @@ def add_protein_attributes_from_file(proteome,
                                                               skip_bad=skip_bad,
                                                               preauthorized_uids=proteome.proteins)
 
-    interface_tools.warn_if_nothing_matched(protein_attribute_interface.n_unmatched, len(protein_attribute_interface.data), filename, verbose)
+    interface_tools.warn_if_nothing_matched(protein_attribute_interface.n_unmatched, protein_attribute_interface.n_matched, filename, verbose)
 
     if return_dictionary:
         return protein_attribute_interface.data
@@ -247,14 +279,18 @@ def add_protein_attributes_from_file(proteome,
     # finally add the domains from the dictionary generated by the ProteinAttributesInterface parser
     add_protein_attributes_from_dictionary(proteome, 
                                            protein_attribute_interface.data, 
-                                           safe=safe, 
+                                           safe=safe,
                                            verbose=verbose)
+
+    # explicit, because the function returns a dictionary when return_dictionary
+    # is True
+    return None
 
 
 
 ## ------------------------------------------------------------------------
 ##
-def add_protein_attributes_from_dictionary(proteome, protein_attribute_dictionary, safe=True, verbose=True):
+def add_protein_attributes_from_dictionary(proteome: Proteome, protein_attribute_dictionary: ProteinAttributesDictionary, safe: bool = True, verbose: bool = True) -> None:
     r"""
     Function that takes a correctly formatted protein_atttribute dictionary
     and will add those attributes to the proteins in the Proteome.
@@ -312,7 +348,7 @@ def add_protein_attributes_from_dictionary(proteome, protein_attribute_dictionar
     # returns a LIST per unique_ID but a hand-built dictionary will often map
     # to a single dictionary; we accept both (as the writer already does).
     # Note we do this up-front so malformed input fails before anything is added
-    normalized = {}
+    normalized: dict[str, list[dict[str, Any]]] = {}
     for unique_ID, entries in protein_attribute_dictionary.items():
         if isinstance(entries, dict):
             entries = [entries]
@@ -324,6 +360,10 @@ def add_protein_attributes_from_dictionary(proteome, protein_attribute_dictionar
     
     # iterate the (typically smaller) dictionary rather than every protein
     # in the proteome; protein() is an O(1) dict lookup
+    # the attributes added by this call, so they can be removed again if a 
+    # later attribute cannot be added (see below)
+    added_attributes: list[tuple[Protein, str]] = []
+
     for unique_ID in normalized:
 
         protein = proteome.protein(unique_ID, safe=False)
@@ -341,13 +381,23 @@ def add_protein_attributes_from_dictionary(proteome, protein_attribute_dictionar
 
                 try:
                     protein.add_attribute(k, v, safe=safe)
+                    added_attributes.append((protein, k))
                 except ProteinException as e:
                     msg=f'- skipping attribute entry on protein {protein.unique_ID} (key: {k}) '
                     if safe:
+
+                        # remove the attributes this call has already added, so an
+                        # attribute that cannot be added part-way through does not
+                        # leave the Proteome half-annotated. With safe=True no 
+                        # existing attribute can have been over-written
+                        for (annotated_protein, attribute_name) in added_attributes:
+                            annotated_protein.remove_attribute(attribute_name)
+
+                        msg=f'- unable to add attribute entry on protein {protein.unique_ID} (key: {k}) (no attributes were added)'
                         shephard_exceptions.print_and_raise_error(msg, e)
                     else:
                         if verbose:
-                            shephard_exceptions.print_warning(msg)
+                            shephard_exceptions.print_warning(f'{msg}: {e}')
                         continue
 
 
@@ -355,7 +405,7 @@ def add_protein_attributes_from_dictionary(proteome, protein_attribute_dictionar
 
 ## ------------------------------------------------------------------------
 ##
-def write_protein_attributes(proteome, filename, delimiter='\t'):
+def write_protein_attributes(proteome: Proteome, filename: str | os.PathLike[str], delimiter: str = '\t') -> None:
     r"""
     Function that writes out protein attributes to file in a standardized 
     format. Note that attributes are converted to a string, which for simple 
@@ -407,7 +457,7 @@ def write_protein_attributes(proteome, filename, delimiter='\t'):
 
 ## ------------------------------------------------------------------------
 ##
-def write_protein_attributes_from_dictionary(protein_attribute_dictionary, filename, delimiter='\t'):
+def write_protein_attributes_from_dictionary(protein_attribute_dictionary: ProteinAttributesDictionary, filename: str | os.PathLike[str], delimiter: str = '\t') -> None:
     r"""
     Function that writes out protein attributes to file in a standardized 
     format. Note that attributes are converted to a string, which for simple 
@@ -449,7 +499,7 @@ def write_protein_attributes_from_dictionary(protein_attribute_dictionary, filen
     # while hand-built dictionaries typically map to a single dictionary, so
     # we accept both here. Note we merge everything BEFORE opening the file,
     # so malformed input does not leave a half-written file behind
-    merged = {}
+    merged: dict[str, dict[str, Any]] = {}
     for protein, local_attributes in protein_attribute_dictionary.items():
 
         if isinstance(local_attributes, dict):

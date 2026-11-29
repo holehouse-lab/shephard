@@ -8,11 +8,13 @@ Contact: (g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
 from . import general_utilities
 from .exceptions import UtilitiesException
 
 
-def inside_region(boundary_start, boundary_end, position):
+def inside_region(boundary_start: int, boundary_end: int, position: int) -> bool:
     """
     Given a position, does the position fall inside the defined region, inclusive
     for both start and end positions
@@ -24,7 +26,7 @@ def inside_region(boundary_start, boundary_end, position):
 
 
 
-def update_from_realworld(vals, use_realworld_numbering=True):
+def update_from_realworld(vals: list[int], use_realworld_numbering: bool = True) -> list[int]:
     """
     Takes in a list of values and IF use_realworld_numbering is
     true will subtract 1 from each (i.e. moving from a 1-indexed
@@ -45,7 +47,7 @@ def update_from_realworld(vals, use_realworld_numbering=True):
         return vals
 
 
-def update_to_realworld(vals, use_realworld_numbering=True):
+def update_to_realworld(vals: list[int], use_realworld_numbering: bool = True) -> tuple[int, ...]:
     """
     Takes in a list of values and IF use_realworld_numbering is
     true will add 1 from each (i.e. moving from a 0-indexed
@@ -67,7 +69,7 @@ def update_to_realworld(vals, use_realworld_numbering=True):
 
 
 
-def get_bounding_sites(position, offset, maxlen):
+def get_bounding_sites(position: int, offset: int, maxlen: int) -> tuple[int, int]:
     """
     Given a position, returns the start and end positions of a window of
     +/- offset residues around it, truncated so the window never extends

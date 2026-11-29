@@ -8,14 +8,28 @@ Contact: (g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
+
 from . exceptions import TrackException
+from . import general_utilities
+
+if TYPE_CHECKING:
+    from .protein import Protein
+
+# type of a single element of a Track's data (a float for a values track, a
+# str for a symbols track), so the internal region function can be typed once
+# for both
+_TrackElement = TypeVar('_TrackElement', float, str)
 
 # <><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><>
 # Class that defines a Site in sequence
 #
 class Track:
     
-    def __init__(self, name, protein, values=None, symbols=None, attribute_dictionary = None):
+    def __init__(self, name: str, protein: Protein, values: Iterable[float] | None = None, symbols: str | Iterable[str] | None = None, attribute_dictionary: dict[str, Any] | None = None) -> None:
 
         """
         Tracks define information that maps along a protein sequence.
@@ -114,6 +128,16 @@ class Track:
             if len(protein.sequence) != len(symbols):
                 raise TrackException(f'Track length (symbols) does not match protein length\nTrack: {name}, length={len(symbols)}\nProtein: {protein}')
 
+            # a missing symbol is an error (as a missing value is). Note it 
+            # could not be saved anyway - it would be written to a Tracks 
+            # file as the string 'None'
+            if any(symbol is None for symbol in symbols):
+                raise TrackException(f'Track symbols cannot be None [Track={name}, Protein={protein}]')
+
+            # symbols are strings (as Site symbols are), so e.g. an array of
+            # integers is converted in the same way values are cast to floats
+            symbols = [str(symbol) for symbol in symbols]
+
             # add leading ('-') for index purposes
             symbols = ['-'] + symbols 
             track_type = 'symbols'
@@ -128,7 +152,12 @@ class Track:
         # (shallow) copy so annotations built from the same dictionary do not
         # end up sharing (and mutating) it
         if isinstance(attribute_dictionary, dict):
-            self._attributes = dict(attribute_dictionary)
+
+            # every attribute name must be one that can be written to (and
+            # read back from) a SHEPHARD file
+            general_utilities.check_attribute_names_can_be_written(attribute_dictionary, TrackException)
+
+            self._attributes: dict[Any, Any] = dict(attribute_dictionary)
 
         # set dictionary to an empty dictionary if none was passed
         elif attribute_dictionary is None:
@@ -137,20 +166,20 @@ class Track:
         else:
             raise TrackException('[FATAL]: If provided, Track attribute must a dictionary')
 
-        self._values  = values
-        self._symbols = symbols
+        self._values: list[float] | None = values
+        self._symbols: list[str] | None = symbols
         self._name = name
         self._protein = protein
         self._track_type = track_type
-        
+
         # update track name types
-        protein.proteome.__update_track_names(self._name, self._track_type)
+        protein.proteome.__update_track_names(self._name, self._track_type)  # type: ignore[attr-defined]  # name-mangled hook, defined in Proteome as _Track__update_track_names
 
 
     ## ------------------------------------------------------------------------
     ##
     @property
-    def name(self):
+    def name(self) -> str:
         """
         **[Property]**: Returns the track name
         """
@@ -160,7 +189,7 @@ class Track:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def track_type(self):
+    def track_type(self) -> str:
         """
         **[Property]**: Returns the track type. Will always be one of 'values'
         or 'symbols'.
@@ -170,7 +199,7 @@ class Track:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def values(self):
+    def values(self) -> list[float] | None:
         """
         **[Property]**: Returns a list that matches the complete set of values
         for this track. If no values are assigned returns None
@@ -183,7 +212,7 @@ class Track:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def symbols(self):
+    def symbols(self) -> list[str] | None:
         """
         **[Property]**: Returns a list that matches the complete set of symbols
         for this track. If no symbols are assigned returns None
@@ -196,7 +225,7 @@ class Track:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def protein(self):
+    def protein(self) -> Protein:
         """
         **[Property]**: Returns the Protein that this Track is associated with
         """
@@ -205,7 +234,13 @@ class Track:
 
     ## ------------------------------------------------------------------------
     ##
-    def values_region(self, start, end=None):
+    @overload
+    def values_region(self, start: int, end: None = ...) -> float: ...
+
+    @overload
+    def values_region(self, start: int, end: int) -> list[float]: ...
+
+    def values_region(self, start: int, end: int | None = None) -> list[float] | float:
         """
         Returns a single value or a subregion of values, depending on if
         a start and end position are provided or just a start position
@@ -240,7 +275,13 @@ class Track:
 
     ## ------------------------------------------------------------------------
     ##
-    def symbols_region(self, start, end=None):
+    @overload
+    def symbols_region(self, start: int, end: None = ...) -> str: ...
+
+    @overload
+    def symbols_region(self, start: int, end: int) -> list[str]: ...
+
+    def symbols_region(self, start: int, end: int | None = None) -> list[str] | str:
         """
         Returns a single symbol or a subregion of symbols, depending on if
         a start and end position are provided or just a start position.
@@ -272,7 +313,7 @@ class Track:
 
     ## ------------------------------------------------------------------------
     ##
-    def __region(self, data, start, end):
+    def __region(self, data: list[_TrackElement], start: int, end: int | None) -> list[_TrackElement] | _TrackElement:
         """
         Internal function that validates start/end positions and returns the
         corresponding region of the passed (sentinel-prefixed) data list.
@@ -315,7 +356,13 @@ class Track:
 
     ## ------------------------------------------------------------------------
     ##
-    def value(self, position, safe=True):
+    @overload
+    def value(self, position: int, safe: Literal[True] = ...) -> float: ...
+
+    @overload
+    def value(self, position: int, safe: bool) -> float | None: ...
+
+    def value(self, position: int, safe: bool = True) -> float | None:
         """
         Returns a single value from the passed position.
 
@@ -330,14 +377,14 @@ class Track:
 
         Returns
         --------
-        float
+        float or None
             Returns a value associated with the passed position
 
         """
         # note we test self._values directly - the values property returns a
         # copy of the whole track, which made every call O(L)
         if self._values is None:
-            if safe is True:
+            if safe:
                 raise TrackException('Requesting value from a symbols track')
             else:
                 return None
@@ -348,7 +395,13 @@ class Track:
 
     ## ------------------------------------------------------------------------
     ##
-    def symbol(self, position, safe=True):
+    @overload
+    def symbol(self, position: int, safe: Literal[True] = ...) -> str: ...
+
+    @overload
+    def symbol(self, position: int, safe: bool) -> str | None: ...
+
+    def symbol(self, position: int, safe: bool = True) -> str | None:
         """
         Returns a single symbol from the passed position.
 
@@ -363,12 +416,12 @@ class Track:
 
         Returns
         --------
-        str
+        str or None
             Returns a symbol associated with the passed position
 
         """
         if self._symbols is None:
-            if safe is True:
+            if safe:
                 raise TrackException('Requesting symbol from a values track')
             else:
                 return None
@@ -380,12 +433,12 @@ class Track:
       
     ## ------------------------------------------------------------------------
     ##      
-    def __repr__(self):             
+    def __repr__(self) -> str:
         return f"Track [name: {self.name}] associated with protein {self.protein}"
 
     ## ------------------------------------------------------------------------
     ##      
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self._protein)
 
     
@@ -400,7 +453,7 @@ class Track:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def attributes(self):
+    def attributes(self) -> list[Any]:
         """
         **[Property]**: Provides a list of the keys associated with every 
         attribute associated with this Track.
@@ -416,7 +469,7 @@ class Track:
 
     ## ------------------------------------------------------------------------
     ##
-    def attribute(self, name, safe=True):
+    def attribute(self, name: str, safe: bool = True) -> Any:
 
         """
         Function that returns a specific attribute as defined by the name. 
@@ -449,7 +502,7 @@ class Track:
         """
 
         # if name is in the _atributes dictionary the  return
-        if name in self._attributes:
+        if general_utilities.is_hashable(name) and name in self._attributes:
             return self._attributes[name]
         else:
 
@@ -465,7 +518,7 @@ class Track:
 
     ## ------------------------------------------------------------------------
     ##
-    def add_attribute(self, name, val, safe=True):
+    def add_attribute(self, name: str, val: Any, safe: bool = True) -> None:
         """
         Function that adds an attribute. Note that if safe is true, this 
         function will raise an exception if the attribute is already 
@@ -479,7 +532,9 @@ class Track:
         ----------------
 
         name : str
-            The parameter name that will be used to identify it
+            The parameter name that will be used to identify it. Cannot be
+            empty, or start or end with whitespace, as such a name could
+            not be read back from a SHEPHARD file.
 
         val : <anything>
             An object or primitive we wish to associate with this attribute
@@ -496,15 +551,23 @@ class Track:
         """
 
         if safe:
-            if name in self._attributes:
+            if general_utilities.is_hashable(name) and name in self._attributes:
                 raise TrackException(f"Trying to add attribute [{name}={val}] to Track [{self!s}] but this attribute is already set.\nPossible options are: {self._attributes.keys()!s}")
                 
+        # attributes are stored in a dictionary, so the name must be hashable
+        if not general_utilities.is_hashable(name):
+            raise TrackException(f'An attribute name must be hashable (e.g. a string), but got an object of type [{type(name).__name__}]')
+
+        # the name must be one that can be written to (and read back from) a
+        # SHEPHARD file
+        general_utilities.check_name_can_be_written(name, TrackException, 'An attribute name')
+
         self._attributes[name] = val
 
 
     ## ------------------------------------------------------------------------
     ##
-    def remove_attribute(self, name, safe=True):
+    def remove_attribute(self, name: str, safe: bool = True) -> None:
         """
         Function that removes a given attribute from the Track based on the 
         passed attribute name. If the passed attribute does not exist or is not 
@@ -531,7 +594,7 @@ class Track:
             
         """
 
-        if name not in self._attributes:
+        if not general_utilities.is_hashable(name) or name not in self._attributes:
             if safe:
                 raise TrackException(f'Passed attribute [{name}] not found in {self}')
         else:

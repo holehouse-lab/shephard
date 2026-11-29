@@ -8,11 +8,19 @@ Contact: (g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from shephard import general_utilities
 from shephard.exceptions import ShephardException
+from shephard.interfaces.interface_tools import check_protein
 import numpy as np
 
-def build_site_density_vector(protein, site_types=None, window_size=30, append_leading_lagging=True):
+if TYPE_CHECKING:
+    from shephard.protein import Protein
+
+def build_site_density_vector(protein: Protein, site_types: str | list[str] | None = None, window_size: int = 30, append_leading_lagging: bool = True) -> list[float]:
     """
     Function that constructs a sliding-window density vector of sites along
     a protein.
@@ -59,6 +67,11 @@ def build_site_density_vector(protein, site_types=None, window_size=30, append_l
     if site_types is not None:
         site_types = general_utilities.string_to_list_of_strings(site_types)
 
+    # note a Domain has a length, site positions and sites too, so would be
+    # accepted below, but its site positions are positions in the protein 
+    # (not in the Domain), so the density vector would be wrong
+    check_protein(protein, 'build_site_density_vector()')
+
     nres = len(protein)
 
     # first build an empty vector of 0s equal to the length of the sequence    
@@ -94,7 +107,7 @@ def build_site_density_vector(protein, site_types=None, window_size=30, append_l
     # finally we're going to calculate the density of sites from this vector
     # note we're treating site presence as a binary phenomenon - ie a residue
     # has a site or does not
-    density_vector = []
+    density_vector: list[float] = []
     for pos in range(0, (nres - window_size)+1):
 
         local_density = np.sum(all_res[pos:pos+window_size])/window_size
@@ -103,7 +116,7 @@ def build_site_density_vector(protein, site_types=None, window_size=30, append_l
 
     # if leading/lagging padding was not requested, return the raw
     # (shorter) density vector as documented
-    if append_leading_lagging is False:
+    if not append_leading_lagging:
         return density_vector
 
     # having built a density vector that is nres-window_size+1 in length, we now need to extend the N and C

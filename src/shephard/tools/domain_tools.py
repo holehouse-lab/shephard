@@ -8,14 +8,25 @@ Contact: (g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
+from numpy.typing import NDArray
 from shephard import general_utilities
 from shephard import exceptions
-from shephard.interfaces.interface_tools import check_protein
+from shephard.interfaces.interface_tools import check_protein, check_proteome, check_domain
+
+if TYPE_CHECKING:
+    from shephard.domain import Domain
+    from shephard.protein import Protein
+    from shephard.proteome import Proteome
 
 ## ------------------------------------------------------------------------
 ##
-def domain_overlap(domain_1, domain_2, check_origin=True):
+def domain_overlap(domain_1: Domain, domain_2: Domain, check_origin: bool = True) -> bool:
     """
     Given two domains asks if their boundaries overlap. By default
     this expects the two domains in question to be from the same protein
@@ -42,6 +53,9 @@ def domain_overlap(domain_1, domain_2, check_origin=True):
       
     """
 
+    check_domain(domain_1, 'domain_overlap()')
+    check_domain(domain_2, 'domain_overlap()')
+
     if check_origin:
         if domain_1.protein.unique_ID != domain_2.protein.unique_ID:
             raise exceptions.DomainException(f'Examining overlap of {domain_1!s} and {domain_2!s} but these are from different proteins')
@@ -52,7 +66,7 @@ def domain_overlap(domain_1, domain_2, check_origin=True):
 
 ## ------------------------------------------------------------------------
 ##
-def domain_overlap_fraction(domain_1, domain_2, check_origin=True):
+def domain_overlap_fraction(domain_1: Domain, domain_2: Domain, check_origin: bool = True) -> float:
     """
     Given two domains asks what fraction the shorter domain
     overlaps the longer one with.
@@ -77,6 +91,9 @@ def domain_overlap_fraction(domain_1, domain_2, check_origin=True):
         fraction of the shorter domain overlaps with the longer domain.
       
     """
+
+    check_domain(domain_1, 'domain_overlap_fraction()')
+    check_domain(domain_2, 'domain_overlap_fraction()')
 
     if check_origin:
         if domain_1.protein.unique_ID != domain_2.protein.unique_ID:
@@ -120,7 +137,7 @@ def domain_overlap_fraction(domain_1, domain_2, check_origin=True):
 
 ## ------------------------------------------------------------------------
 ##
-def domain_overlap_by_position(boundary_start1, boundary_end1, boundary_start2, boundary_end2):
+def domain_overlap_by_position(boundary_start1: int, boundary_end1: int, boundary_start2: int, boundary_end2: int) -> bool:
     """
     Given four sets of starting/ending positions, this function asks if 
     their boundaries overlap. 
@@ -174,7 +191,7 @@ def domain_overlap_by_position(boundary_start1, boundary_end1, boundary_start2, 
 
 ## ------------------------------------------------------------------------
 ##
-def build_missing_domains(protein, new_domain_type = 'missing'):
+def build_missing_domains(protein: Protein, new_domain_type: str = 'missing') -> list[dict[str, Any]]:
     """
     Function which takes a protein and builds a set of domains that represent 
     the "empty spaces". Domains are returned as a list of domain dictionaries
@@ -218,7 +235,11 @@ def build_missing_domains(protein, new_domain_type = 'missing'):
     # first constrct an empty vector of 0s. We're going to build '1s' into
     # the positions in the sequence occupied by domains
     all_res = [0]*len(protein)
-    
+
+    # (type annotation only) d is used for a Domain in the loop below and
+    # for a [start, end] pair in the final loop, so cannot have a single type
+    d: Any
+
     # for each domain in the protein
     for d in protein.domains:
 
@@ -275,7 +296,7 @@ def build_missing_domains(protein, new_domain_type = 'missing'):
         # that correctly map to real-space positions (i.e.i1 indexing)
 
         # construct a domain dictionary 
-        local_domain={}        
+        local_domain: dict[str, Any] = {}
         local_domain['start'] = d[0]+1
         local_domain['end'] = d[1]+1
         local_domain['domain_type'] = new_domain_type
@@ -288,14 +309,14 @@ def build_missing_domains(protein, new_domain_type = 'missing'):
 
 ## ------------------------------------------------------------------------
 ##
-def build_domains_from_track_values(proteome, 
-                                    track_name, 
-                                    binerize_function, 
-                                    domain_type, 
-                                    gap_closure = 3, 
-                                    minimum_region_size = 20, 
-                                    extend_ends = None, 
-                                    verbose = True):
+def build_domains_from_track_values(proteome: Proteome,
+                                    track_name: str,
+                                    binerize_function: Callable[[list[float]], Sequence[int] | NDArray[Any]],
+                                    domain_type: str,
+                                    gap_closure: int = 3,
+                                    minimum_region_size: int = 20,
+                                    extend_ends: int | None = None,
+                                    verbose: bool = True) -> dict[str, list[dict[str, Any]]]:
 
     
     """
@@ -320,13 +341,13 @@ def build_domains_from_track_values(proteome,
     si_domains.add_domains_from_dictionary(). As an example, as possible 
     workflow is as follows:
 
-    >>> d = build_domains_from_track_values(proteome, 'cool_track', trackfx)
+    >>> d = build_domains_from_track_values(proteome, 'cool_track', trackfx, 'cool_domain')
     >>> si_domains.add_domains_from_dictionary(proteome, d)
     
     Under the hood, the function works by cycling through each protein, 
     extracting the track, and converting into domains.
         
-    If a protein is too short or it lacks a given track, the protein is 
+    If a protein has no residues or it lacks a given track, the protein is 
     skipped.
     
     Parameters
@@ -358,8 +379,10 @@ def build_domains_from_track_values(proteome,
     gap_closure : int (default = 3)
         Defines the largest gap (a stretch of 0s) that will be filled in 
         (set to 1s) to generate contigous stretches of 1s. Specifically, for
-        each gap size g from 1 to gap_closure, a gap of g 0s that is flanked
-        on both sides by at least g 1s is filled. This helps avoid a 
+        each gap size g from 1 to gap_closure, any window of g residues that
+        is flanked on both sides by g 1s is filled (note this is whatever 
+        the window holds, so for larger values of g it can fill a window 
+        that is not all 0s). This helps avoid a 
         scenario where breaks in contigous stretches impede the definition 
         of a domain above a certain size, as defined by 
         minimum_region_size. In general a value of 3 works reasonably well 
@@ -376,9 +399,12 @@ def build_domains_from_track_values(proteome,
 
     extend_ends : int (default = None)
         This is a somewhat niche feature which, if set to a number, means 
-        that we check the extend_ends-th value at the N- and C-terminus 
-        of the binarized track, and if 1 set all values from that position
-        to the N and/or C terminus to 1. This is provided because sometimes
+        that we check the value immediately inside the first (and last) 
+        extend_ends residues of the binarized track (i.e. the value at 
+        position extend_ends + 1, counting in from each terminus), and if 
+        it is 1 set the extend_ends values between it and the terminus 
+        to 1. If extend_ends is as long as the protein (or longer), half 
+        the protein length is used instead. This is provided because sometimes
         binerize functions will inherently struggle with the very ends of 
         sequences, so this provides a way to cast the first and last 
         extend_ends values to be 1. This is fairly specific and probably
@@ -415,13 +441,28 @@ def build_domains_from_track_values(proteome,
         if isinstance(extend_ends, bool) or not isinstance(extend_ends, (int, np.integer)) or extend_ends < 0:
             raise exceptions.DomainException(f'extend_ends must be None or a non-negative integer, but got [{extend_ends!r}]')
     
+    check_proteome(proteome, 'build_domains_from_track_values()')
+
+    if not callable(binerize_function):
+        raise exceptions.DomainException(f'binerize_function must be a function, but got an object of type [{type(binerize_function).__name__}]')
+
+    # the domain dictionaries this function returns are no use if the type
+    # is one a Domain cannot have
+    if domain_type is None or len(str(domain_type).strip()) == 0:
+        raise exceptions.DomainException('domain_type cannot be None or an empty string')
+
     new_domains = {}
 
     c = 0
     for protein in proteome:
 
-        # if our protein is too short do not try and generate a domain
-        if len(protein) < 3*gap_closure + 1:
+        # a protein with no residues cannot have a domain. Note this used to
+        # skip any protein shorter than 3*gap_closure + 1 residues, to keep 
+        # the gap-closing windows inside the sequence. That is not needed (a
+        # window that runs off the end of the sequence can never be filled),
+        # and meant short proteins were silently dropped even when they 
+        # held a region of at least minimum_region_size residues
+        if len(protein) == 0:
             continue
         
         # this is the counter of proteins we've actually scanned - if
@@ -431,8 +472,9 @@ def build_domains_from_track_values(proteome,
             print(f'On {int(c)} of {len(proteome)}')
         
         # safe = false so will return None if no track of that name
-        # found, and if so we continue to next protein
-        t = protein.track(track_name, safe=False)
+        # found, and if so we continue to next protein. Note t is annotated
+        # as Any because it is a Track here and the Track's values below
+        t: Any = protein.track(track_name, safe=False)
         if t is None:
             continue
 
@@ -449,16 +491,24 @@ def build_domains_from_track_values(proteome,
         # add to help debugging, and convert B to a list of ints so the code 
         # below behaves the same whether a list or numpy array (of ints, 
         # floats or bools) was returned
+        #
+        # Note the values are checked BEFORE they are cast to int. int() 
+        # truncates, so checking afterwards let any value between 0 and 2 
+        # through (e.g. a function that returned the raw 0-1 scores, rather
+        # than thresholding them, had every score below 1 read as 0)
         try:
-            B = [int(x) for x in B]
+            B = list(B)
+            is_binary = all(x == 0 or x == 1 for x in B)
         except (TypeError, ValueError):
-            raise exceptions.DomainException(f'Binerize function must return a list or array of 0s and 1s, but returned an object of type [{type(B).__name__}] for protein [{protein.unique_ID}]')
+            raise exceptions.DomainException(f'Binerize function must return a list or array of 0s and 1s, but returned an object of type [{type(B).__name__}] for protein [{protein.unique_ID}]') from None
 
         if len(B) != len(protein):
             raise exceptions.DomainException('Binerize function failed to return an array or list that matches the protein sequence length')
 
-        if any(x not in (0, 1) for x in B):
+        if not is_binary:
             raise exceptions.DomainException(f'Binerize function must return only 0s and 1s, but returned other values for protein [{protein.unique_ID}]')
+
+        B = [int(x) for x in B]
             
 
         ## Part 1 - remove gapes

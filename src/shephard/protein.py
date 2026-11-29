@@ -8,6 +8,11 @@ Contact: (alex.holehouse@wustl.edu, g.ginell@wustl.edu)
 Holehouse Lab - Washington University in St. Louis
 """
 
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Any, Literal, overload
+
 from . import exceptions
 from . import sequence_utilities
 from .domain import Domain 
@@ -17,13 +22,16 @@ from .exceptions import ProteinException
 from .import general_utilities
 from .interfaces.interface_tools import check_annotation_dictionary
 
+if TYPE_CHECKING:
+    from .proteome import Proteome
+
 
 # <><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><><>
 # Class that defines a protein entry
 #
 class Protein:
     
-    def __init__(self, seq, name, proteome, unique_ID, attributes = None):
+    def __init__(self, seq: str, name: str, proteome: Proteome, unique_ID: str, attributes: dict[str, Any] | None = None) -> None:
         
         """
         Protein objects are the parent object to all sequence-based information. 
@@ -85,42 +93,48 @@ class Protein:
         """
         
         # define internal attributes that are then accessed via @properties 
-        self._name     = name
-        self._sequence = "-" + seq # the '-' at the start fixes our indexing woes
-        self._unique_ID = unique_ID
-        self._proteome = proteome
+        self._name: str = name
+        self._sequence: str = "-" + seq # the '-' at the start fixes our indexing woes
+        self._unique_ID: str = unique_ID
+        self._proteome: Proteome = proteome
 
-        self._len = len(seq) # protein length 
-        self._true_len = len(self._sequence) # length of string the protein is in
+        self._len: int = len(seq) # protein length
+        self._true_len: int = len(self._sequence) # length of string the protein is in
 
         general_utilities.variable_is_dictionary(attributes, ProteinException, f'attributes argument passed to protein {self._name} is not a dictionary', or_none=True)
 
+        # every attribute name must be one that can be written to (and read back
+        # from) a SHEPHARD file
+        general_utilities.check_attribute_names_can_be_written(attributes, ProteinException)
+
         # note we take a (shallow) copy so Proteins built from the same
         # attributes dictionary do not end up sharing (and mutating) it
+        # (attribute names only need to be hashable, hence the Any keys)
+        self._attributes: dict[Any, Any]
         if attributes is None:
             self._attributes  = {}
         else:
             self._attributes  = dict(attributes)
 
-        
+
         # initialize the empty dictionaries for the set of sites, domains and tracks
-        self._sites   = {}
-        self._domains = {}    
-        self._tracks  = {}
+        self._sites: dict[int, list[Site]]   = {}
+        self._domains: dict[str, Domain] = {}
+        self._tracks: dict[str, Track]  = {}
 
         # the domains by type and sites by type dictionaries are only built IF we request
         # domains or sites by type. This provides a mode of conditional memoization, so at 
         # least within a single session we do not have to search through domains and sites
         # multiple times to find a specific type
-        self._domains_by_type = {}
-        self._sites_by_type = {}
+        self._domains_by_type: dict[str, list[Domain]] = {}
+        self._sites_by_type: dict[str, list[Site]] = {}
 
 
 
     ## ------------------------------------------------------------------------
     ##
     @property
-    def unique_ID(self):
+    def unique_ID(self) -> str:
         """
         Returns the protein's unique_ID
 
@@ -137,7 +151,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def name(self):
+    def name(self) -> str:
         """
         Returns the protein name.
 
@@ -154,7 +168,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def proteome(self):
+    def proteome(self) -> Proteome:
         """
         Returns the Proteome object this protein is associated with.
 
@@ -177,7 +191,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def residue(self, position):
+    def residue(self, position: int) -> str:
         """
         Function that returns the natural residue found at a given position.
 
@@ -204,7 +218,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def sequence(self):
+    def sequence(self) -> str:
         """
         Returns the protein amino acid sequence as a Python string (str). 
         Recall that in strings indexing occurs from 0 and is non-inclusive. 
@@ -231,7 +245,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_sequence_region(self, start, end):
+    def get_sequence_region(self, start: int, end: int) -> str:
         """
         Function that allows a region of the sequence to be extracted out.
 
@@ -264,7 +278,16 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_sequence_context(self, position, offset=5, return_indices=False):
+    @overload
+    def get_sequence_context(self, position: int, offset: int = ..., return_indices: Literal[False] = ...) -> str: ...
+
+    @overload
+    def get_sequence_context(self, position: int, offset: int = ..., *, return_indices: Literal[True]) -> tuple[str, int, int]: ...
+
+    @overload
+    def get_sequence_context(self, position: int, offset: int = ..., return_indices: bool = ...) -> str | tuple[str, int, int]: ...
+
+    def get_sequence_context(self, position: int, offset: int = 5, return_indices: bool = False) -> str | tuple[str, int, int]:
         """
         Function that allows a local region of the sequence centered on a 
         specific position to be extracted, including +/- an offset border 
@@ -320,7 +343,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def check_sequence_is_valid(self):
+    def check_sequence_is_valid(self) -> bool:
         """
         Function that checks if the current protein sequence is valid 
         (i.e. consists of only the standard 20 amino acids).
@@ -343,7 +366,16 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def convert_to_valid(self, copy=False, safe=True):
+    @overload
+    def convert_to_valid(self, copy: Literal[False] = ..., safe: bool = ...) -> None: ...
+
+    @overload
+    def convert_to_valid(self, copy: Literal[True], safe: bool = ...) -> str: ...
+
+    @overload
+    def convert_to_valid(self, copy: bool, safe: bool = ...) -> str | None: ...
+
+    def convert_to_valid(self, copy: bool = False, safe: bool = True) -> str | None:
         """
         Function that converts non-standard amino acid residues to  
         standard ones and applies this version to the Protein's 
@@ -411,11 +443,11 @@ class Protein:
         s = s.replace('*','')  # * = stop
         s = s.replace('-','')  # - = gap
 
-        if safe is True and copy is False:
+        if safe and not copy:
             if len(s) != old_len:
                 raise ProteinException('When altering the sequence to remove invalid characters the sequence length changed. This will invalidate positional attributes, such as sites and domains, as these are not automatically updated!')
 
-        if copy is True:
+        if copy:
             return s
         else:
             # alter the underlying sequence, preserving the leading sentinel
@@ -428,7 +460,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def _check_position_is_valid(self, position, helper_string=None):
+    def _check_position_is_valid(self, position: int, helper_string: str | None = None) -> int:
         """
         Internal function that tests that a passed position is valid in the
         given protein.
@@ -472,7 +504,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def _check_range_is_valid(self, start, end, wiggle=0):
+    def _check_range_is_valid(self, start: int, end: int, wiggle: int = 0) -> tuple[int, int, int]:
         """
         Internal function that validates a start/end range (and a wiggle
         value) passed to one of the range-based selector functions, and 
@@ -522,7 +554,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def attributes(self):
+    def attributes(self) -> list[Any]:
         """
         Provides a list of the keys associated with every 
         attribute associated with this protein.
@@ -542,7 +574,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def attribute(self, name, safe=True):
+    def attribute(self, name: str, safe: bool = True) -> Any:
 
         """
         Function that returns a specific attribute as defined by the name. 
@@ -572,7 +604,7 @@ class Protein:
         """
 
         # if name is in the _attributes dictionary the  return
-        if name in self._attributes:
+        if general_utilities.is_hashable(name) and name in self._attributes:
             return self._attributes[name]
         else:
 
@@ -588,7 +620,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def add_attribute(self, name, val, safe=True):
+    def add_attribute(self, name: str, val: Any, safe: bool = True) -> None:
         """
         Function that adds an attribute. Note that if safe is true, this 
         function will raise an exception if the attribute is already 
@@ -598,7 +630,9 @@ class Protein:
         ----------------
 
         name : str
-            The parameter name that will be used to identify it
+            The parameter name that will be used to identify it. Cannot be
+            empty, or start or end with whitespace, as such a name could
+            not be read back from a SHEPHARD file.
 
         val : <anything>
             An object or primitive we wish to associate with this 
@@ -617,15 +651,23 @@ class Protein:
         """
 
         if safe:
-            if name in self._attributes:
+            if general_utilities.is_hashable(name) and name in self._attributes:
                 raise ProteinException(f"Trying to add attribute [{name}={val}] to protein [{self!s}] but this attribute is already set.\nPossible options are: {self._attributes.keys()!s}")
                 
+        # attributes are stored in a dictionary, so the name must be hashable
+        if not general_utilities.is_hashable(name):
+            raise ProteinException(f'An attribute name must be hashable (e.g. a string), but got an object of type [{type(name).__name__}]')
+
+        # the name must be one that can be written to (and read back from) a
+        # SHEPHARD file
+        general_utilities.check_name_can_be_written(name, ProteinException, 'An attribute name')
+
         self._attributes[name] = val
 
 
     ## ------------------------------------------------------------------------
     ##
-    def remove_attribute(self, name, safe=True):
+    def remove_attribute(self, name: str, safe: bool = True) -> None:
         """
         Function that removes a given attribute from the Protein based on the 
         passed attribute name. If the passed attribute does not exist or is not 
@@ -652,7 +694,7 @@ class Protein:
             
         """
 
-        if name not in self._attributes:
+        if not general_utilities.is_hashable(name) or name not in self._attributes:
             if safe:
                 raise ProteinException(f'Passed attribute [{name}] not found in {self}')
         else:
@@ -670,7 +712,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def tracks(self):
+    def tracks(self) -> list[Track]:
         """
         Provides a list of Track objects associated with this
         protein
@@ -689,7 +731,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def track_names(self):
+    def track_names(self) -> list[str]:
         """
         Provides a list of the keys associated with each track 
         associated with this protein.
@@ -709,7 +751,16 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def track(self, name, safe=True):
+    @overload
+    def track(self, name: str, safe: Literal[True] = ...) -> Track: ...
+
+    @overload
+    def track(self, name: str, safe: Literal[False]) -> Track | None: ...
+
+    @overload
+    def track(self, name: str, safe: bool) -> Track | None: ...
+
+    def track(self, name: str, safe: bool = True) -> Track | None:
 
         """
         Function that returns a specific Track as defined by the name. 
@@ -744,17 +795,30 @@ class Protein:
         
         """
 
-        if name in self._tracks:
+        if general_utilities.is_hashable(name) and name in self._tracks:
             return self._tracks[name]
 
         elif safe:
             raise exceptions.ProteinException(f'No track named [{name}] in protein {self.unique_ID}\n\nAvailable options are: {self.track_names!s}')
 
+        # no Track by this name and safe=False (explicit return for mypy; this
+        # is what the function already returned implicitly)
+        return None
+
 
 
     ## ------------------------------------------------------------------------
     ##
-    def get_track_values(self, name, start=None, end=None, safe=True):
+    @overload
+    def get_track_values(self, name: str, start: int | None = ..., end: int | None = ..., safe: Literal[True] = ...) -> list[float]: ...
+
+    @overload
+    def get_track_values(self, name: str, start: int | None = ..., end: int | None = ..., *, safe: Literal[False]) -> list[float] | None: ...
+
+    @overload
+    def get_track_values(self, name: str, start: int | None = ..., end: int | None = ..., safe: bool = ...) -> list[float] | None: ...
+
+    def get_track_values(self, name: str, start: int | None = None, end: int | None = None, safe: bool = True) -> list[float] | None:
         """
         Function that returns the values associated with a specific track, as 
         defined by the name.
@@ -803,7 +867,16 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_track_symbols(self, name, start=None, end=None, safe=True):
+    @overload
+    def get_track_symbols(self, name: str, start: int | None = ..., end: int | None = ..., safe: Literal[True] = ...) -> list[str]: ...
+
+    @overload
+    def get_track_symbols(self, name: str, start: int | None = ..., end: int | None = ..., *, safe: Literal[False]) -> list[str] | None: ...
+
+    @overload
+    def get_track_symbols(self, name: str, start: int | None = ..., end: int | None = ..., safe: bool = ...) -> list[str] | None: ...
+
+    def get_track_symbols(self, name: str, start: int | None = None, end: int | None = None, safe: bool = True) -> list[str] | None:
         """
         Function that returns the symbols associated with a specific track,
         as defined by the name.
@@ -853,7 +926,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def __build_start_end(self, start, end):
+    def __build_start_end(self, start: int | None, end: int | None) -> tuple[int, int]:
         """
         Internal function that sanity checks requested start end positions 
         and peforms type conversion
@@ -891,7 +964,13 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def __get_track_info(self, name, safe, start, end, mode):
+    @overload
+    def __get_track_info(self, name: str, safe: bool, start: int, end: int, mode: Literal['values']) -> list[float] | None: ...
+
+    @overload
+    def __get_track_info(self, name: str, safe: bool, start: int, end: int, mode: Literal['symbols']) -> list[str] | None: ...
+
+    def __get_track_info(self, name: str, safe: bool, start: int, end: int, mode: Literal['values', 'symbols']) -> list[float] | list[str] | None:
         """
         Internal function that follows the exact same logic as the 
         public-facing get_track_symbols or get_track_values.
@@ -952,7 +1031,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def add_track(self, name, values=None, symbols=None, safe=True, attributes=None):
+    def add_track(self, name: str, values: Iterable[float] | None = None, symbols: str | Iterable[str] | None = None, safe: bool = True, attributes: dict[str, Any] | None = None) -> None:
         """
         Function that adds a track to this protein. For more information 
         on Tracks see the relevant documentation. However, some general 
@@ -998,8 +1077,10 @@ class Protein:
 
         """
 
-        if name in self.track_names:
-            if safe is True:
+        name = self.__validate_track_name(name)
+
+        if name in self._tracks:
+            if safe:
                 raise exceptions.ProteinException(f'Trying to add Track [{name}] in protein [{self.name}] but Track already exists')
 
         self.__assign_track(name, lambda: Track(name, self, values, symbols, attributes))
@@ -1007,7 +1088,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def build_track_values_from_sequence(self, name, trackfunction, input_dictionary=None, safe=True):
+    def build_track_values_from_sequence(self, name: str, trackfunction: Callable[..., Iterable[float]], input_dictionary: dict[Any, Any] | None = None, safe: bool = True) -> None:
         """
         Tracks can be added as pre-loaded values. However, sometimes you 
         want to build a track based on some analysis of the sequence on 
@@ -1136,9 +1217,14 @@ class Protein:
 
         """
 
+        name = self.__validate_track_name(name)
+
+        if not callable(trackfunction):
+            raise exceptions.ProteinException(f'trackfunction must be a function, but got an object of type [{type(trackfunction).__name__}]')
+
         # if this will overwrite an existing track and safe is on...
-        if name in self.track_names:
-            if safe is True:
+        if name in self._tracks:
+            if safe:
                 raise exceptions.ProteinException(f'Trying to add Track [{name}] in protein [{self.name}] but Track already exists')
 
         # build the new track with the trackfunction, correctly handling between 0 and n additional
@@ -1155,7 +1241,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def build_track_symbols_from_sequence(self, name, trackfunction, input_dictionary = None, safe = True):
+    def build_track_symbols_from_sequence(self, name: str, trackfunction: Callable[..., str | Iterable[str]], input_dictionary: dict[Any, Any] | None = None, safe: bool = True) -> None:
         """
         Tracks can be added as pre-loaded values. However, sometimes you 
         want to build a track based on some analysis of the sequence on 
@@ -1279,9 +1365,14 @@ class Protein:
 
         """
 
+        name = self.__validate_track_name(name)
+
+        if not callable(trackfunction):
+            raise exceptions.ProteinException(f'trackfunction must be a function, but got an object of type [{type(trackfunction).__name__}]')
+
         # if this will overwrite an existing track and safe is on...
-        if name in self.track_names:
-            if safe is True:
+        if name in self._tracks:
+            if safe:
                 raise exceptions.ProteinException(f'Trying to add Track [{name}] in protein [{self.name}] but Track already exists')
 
         # build the new track with the trackfunction, correctly handling between 0 and n additional
@@ -1298,7 +1389,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def build_track(self, name, input_data, track_definition_function, safe=True):
+    def build_track(self, name: str, input_data: Any, track_definition_function: Callable[[Any], dict[str, Any]], safe: bool = True) -> None:
         """
         Function that constructs a track using a given 
         track_definition_function and a user provided input_data object. Very 
@@ -1335,9 +1426,14 @@ class Protein:
 
         """
 
-        if name in self.track_names:
-            if safe is True:
+        name = self.__validate_track_name(name)
+
+        if name in self._tracks:
+            if safe:
                 raise exceptions.ProteinException(f'Trying to add Track [{name}] in protein [{self.name}] but Track already exists')
+
+        if not callable(track_definition_function):
+            raise exceptions.ProteinException(f'track_definition_function must be a function, but got an object of type [{type(track_definition_function).__name__}]')
 
         track_out = track_definition_function(input_data)
 
@@ -1353,7 +1449,41 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def __assign_track(self, name, build_track):
+    def __validate_track_name(self, name: str) -> str:
+        """
+        INTERNAL FUNCTION (not for public API use)
+
+        Checks a Track name is usable and returns it as a string. Track 
+        names are written to (and read back from) Tracks files as strings, 
+        so a name that is not a string does not survive being saved, and a
+        missing or empty name cannot be read back at all.
+
+        Parameters
+        ---------------
+        name : unknown
+            The name passed for the new Track.
+
+        Returns
+        ---------------
+        str
+            The Track name.
+
+        Raises
+        ---------------
+        shephard.exceptions.ProteinException
+            If the name is None or an empty (or whitespace-only) string.
+
+        """
+
+        if name is None or len(str(name).strip()) == 0:
+            raise exceptions.ProteinException(f'A Track name cannot be None or an empty string (in {self})')
+
+        return str(name)
+
+
+    ## ------------------------------------------------------------------------
+    ##
+    def __assign_track(self, name: str, build_track: Callable[[], Track]) -> None:
         """
         INTERNAL FUNCTION (not for public API use)
 
@@ -1413,7 +1543,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##        
-    def remove_track(self, track_object, safe=True):
+    def remove_track(self, track_object: Track | None, safe: bool = True) -> None:
         """
         Function that removes a given Track from the Protein based on the 
         passed Track object. If the passed Track does not exist or is not 
@@ -1444,7 +1574,7 @@ class Protein:
         # this means we can pass a None into the remove tracks function and it doesnt kill things - makes
         # it syntactically simple to search over a proteome to remove tracks of a specific type using
         if not isinstance(track_object, Track):
-            if safe is False:
+            if not safe:
                 return 
             else:
                 raise ProteinException('track_object was not a Track, but safe=True')
@@ -1454,7 +1584,9 @@ class Protein:
         # Protein, or a stale Track that has since been over-written, cannot 
         # delete this Protein's current Track
         if self._tracks.get(track_object.name, None) is track_object:
-            self.proteome.__decrement_track_names(track_object.name)
+            # name-mangled hook: inside class Protein this resolves to
+            # Proteome._Protein__decrement_track_names, which mypy cannot see
+            self.proteome.__decrement_track_names(track_object.name)  # type: ignore[attr-defined]
             del self._tracks[track_object.name]
         else:
             if safe:
@@ -1471,7 +1603,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def domains(self):
+    def domains(self) -> list[Domain]:
         """
         Returns a list of the Domain objects associated with this protein,
         sorted by first reside of the domain.
@@ -1486,7 +1618,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def domain_names(self):
+    def domain_names(self) -> list[str]:
         """
         Returns a list of the domain names associated with this protein
         """
@@ -1499,7 +1631,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def domain_types(self):
+    def domain_types(self) -> list[str]:
         """
         Returns a list of the unique domain types associated with this protein. 
         There will be no duplicates here.
@@ -1520,7 +1652,16 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def domain(self, name, safe=True):
+    @overload
+    def domain(self, name: str, safe: Literal[True] = ...) -> Domain: ...
+
+    @overload
+    def domain(self, name: str, safe: Literal[False]) -> Domain | None: ...
+
+    @overload
+    def domain(self, name: str, safe: bool) -> Domain | None: ...
+
+    def domain(self, name: str, safe: bool = True) -> Domain | None:
 
         """
         Function that returns a specific domain as defined by the name. 
@@ -1548,15 +1689,19 @@ class Protein:
             that matched the name.
         """
 
-        if name in self._domains:
+        if general_utilities.is_hashable(name) and name in self._domains:
             return self._domains[name]
         elif safe:
             raise exceptions.ProteinException(f'No domains named [{name}] in protein {self.unique_ID}\n\nAvailable domains are: {self.domain_names!s}')
-      
+
+        # no Domain by this name and safe=False (explicit return for mypy;
+        # this is what the function already returned implicitly)
+        return None
+
       
     ## ------------------------------------------------------------------------
     ##
-    def add_domains(self, list_of_domains, safe=True, autoname=False, verbose=False):
+    def add_domains(self, list_of_domains: list[dict[str, Any]], safe: bool = True, autoname: bool = False, verbose: bool = False) -> None:
         """
         Function that takes a list of domain dictionaries and adds those 
         domains to the protein.
@@ -1626,21 +1771,38 @@ class Protein:
         # looking the Protein up in the Proteome by unique_ID (which would 
         # silently do nothing, or annotate a different Protein, if this 
         # Protein has been removed from or replaced in its Proteome)
+        domain_names_before = set(self._domains)
+
         for domain in list_of_domains:
             try:
                 self.add_domain(domain['start'], domain['end'], domain['domain_type'], attributes=domain.get('attributes', None), safe=safe, autoname=autoname)
             except (ProteinException, exceptions.DomainException) as e:
-                msg = f"- skipping domain at {domain['start']}-{domain['end']} on {self}"
+
                 if safe:
+
+                    # remove the domains this call has already added, so a 
+                    # bad domain part-way through the list does not leave the
+                    # Protein with only some of them (which would also mean 
+                    # re-running with the list fixed fails, because the 
+                    # earlier domains already exist). With safe=True no 
+                    # existing domain can have been over-written, so every 
+                    # domain that was not there before was added by this call
+                    for domain_name in list(self._domains):
+                        if domain_name not in domain_names_before:
+                            self.remove_domain(self._domains[domain_name])
+
+                    msg = f"- unable to add domain at {domain['start']}-{domain['end']} on {self} (no domains were added)"
                     exceptions.print_and_raise_error(msg, e)
+
                 elif verbose:
-                    exceptions.print_warning(msg)
+                    msg = f"- skipping domain at {domain['start']}-{domain['end']} on {self}"
+                    exceptions.print_warning(f'{msg}: {e}')
 
 
         
     ## ------------------------------------------------------------------------
     ##
-    def add_domain(self, start, end, domain_type, attributes=None, safe=True, autoname=False):
+    def add_domain(self, start: int, end: int, domain_type: str, attributes: dict[str, Any] | None = None, safe: bool = True, autoname: bool = False) -> None:
         """
         Function that adds a domain to the protein. Each domain is given a 
         name of the form <domain_type>_<start>_<end>, which must be unique 
@@ -1703,14 +1865,25 @@ class Protein:
         # lookup rather than rebuilding/sorting the domain list every call)
         if full_name in self._domains:
 
+            # the name being taken does not mean this exact domain already 
+            # exists: a different domain can hold the name, either because 
+            # it was renamed with Domain.update_domain_name() or because an
+            # autonamed <type>_<start>_<end>_<n> happens to match (e.g. the
+            # second 'TM' domain at 1-1 is called TM_1_1_1, which is also the
+            # default name for a 'TM_1' domain at 1-1). In that case there is
+            # nothing to over-write (or to protect with safe), and the new 
+            # domain just needs a name of its own
+            existing_domain = self._domains[full_name]
+            is_same_domain = (existing_domain.domain_type == domain_type and existing_domain.start == start and existing_domain.end == end)
+
             # if we're in autoname mode create a new unique name. This acts to add an incrementer to the
             # end and cycles through until a unique domaintype_star_end_incrementer name is found, where 
             # incremementer keeps being incremented
-            if autoname:
+            if autoname or not is_same_domain:
                 increment = 0
                 found = False
 
-                while found is False:
+                while not found:
 
                     increment = increment + 1
                     newname = f"{domain_type}_{int(start)}_{int(end)}_{int(increment)}"
@@ -1738,7 +1911,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def build_domain(self, input_data, domain_definition_function, safe=True, autoname=False):
+    def build_domain(self, input_data: Any, domain_definition_function: Callable[[Any], list[dict[str, Any]]], safe: bool = True, autoname: bool = False) -> None:
         """
         Function that is somewhat analogous to build_tracks, but allows the
         user to define a custom function (domain_definition_function) that 
@@ -1784,6 +1957,9 @@ class Protein:
 
         # build our domain definitions. Should probably add code that ensyres
         # domain_definitions is a list
+        if not callable(domain_definition_function):
+            raise exceptions.ProteinException(f'domain_definition_function must be a function, but got an object of type [{type(domain_definition_function).__name__}]')
+
         domain_definitions = domain_definition_function(input_data)
 
         # note we pass safe and autoname through - previously these were
@@ -1792,7 +1968,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##        
-    def remove_domain(self, domain_object, safe=True):
+    def remove_domain(self, domain_object: Domain | None, safe: bool = True) -> None:
         """
         Function that removes a given domain from the protein based on the 
         passed domain object. If the passed domain does not exist or is not 
@@ -1817,7 +1993,7 @@ class Protein:
            
         """
         if not isinstance(domain_object, Domain):
-            if safe is False:
+            if not safe:
                 return 
             else:
                 raise ProteinException(f'{domain_object} was not a Domain, but safe=True.')
@@ -1828,8 +2004,10 @@ class Protein:
         # delete this Protein's current Domain
         if self._domains.get(domain_object.domain_name, None) is domain_object:
             
-            # update proteome
-            self.proteome.__decrement_domain_types(domain_object.domain_type)
+            # update proteome (name-mangled hook: inside class Protein this
+            # resolves to Proteome._Protein__decrement_domain_types, which
+            # mypy cannot see)
+            self.proteome.__decrement_domain_types(domain_object.domain_type)  # type: ignore[attr-defined]
 
             # remove object
             del self._domains[domain_object.domain_name]
@@ -1842,7 +2020,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_domains_by_position(self, position, wiggle = 0):
+    def get_domains_by_position(self, position: int, wiggle: int = 0) -> list[Domain]:
         """
         Functions that allows all domains found at a position to be returned.
 
@@ -1873,7 +2051,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_domains_by_position_and_type(self, position, domain_type, wiggle = 0):
+    def get_domains_by_position_and_type(self, position: int, domain_type: str, wiggle: int = 0) -> list[Domain]:
         """
         Functions that allows all domains found at a position and of a specific
         type to be returned.
@@ -1917,7 +2095,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_domains_by_range(self, start, end, wiggle = 0, mode='overlap-strict'):
+    def get_domains_by_range(self, start: int, end: int, wiggle: int = 0, mode: Literal['internal', 'overlap-strict', 'overlap'] = 'overlap-strict') -> list[Domain]:
 
         """
         Function that allows all domains in a protein that are found within
@@ -2015,7 +2193,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_domains_by_type(self, domain_type, perfect_match=True):
+    def get_domains_by_type(self, domain_type: str, perfect_match: bool = True) -> list[Domain]:
         """
         Function that returns a list of domains as matched against
         a specific domain type name.
@@ -2038,14 +2216,18 @@ class Protein:
                                 
         """
 
+        # t.find() below needs a string
+        if not perfect_match and not isinstance(domain_type, str):
+            raise ProteinException(f'domain_type must be a string when perfect_match=False, but got an object of type [{type(domain_type).__name__}]')
+
         if perfect_match:
-            def selection(t):
-                if t  == domain_type: 
+            def selection(t: str) -> bool:
+                if t  == domain_type:
                     return True
                 else:
                     return False
         else:
-            def selection(t):
+            def selection(t: str) -> bool:
                 if t.find(domain_type) > -1:
                     return True
                 else:
@@ -2073,7 +2255,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def sites(self):
+    def sites(self) -> list[Site]:
         """
         Provides a list of the sites associated with
         every site on the protein. Sorted N to C terminal.
@@ -2094,7 +2276,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def site_positions(self):
+    def site_positions(self) -> list[int]:
         """
          Provides a list of the sorted positions where 
         a site is found the protein. Sorted N to C terminal.
@@ -2108,7 +2290,7 @@ class Protein:
     ## ------------------------------------------------------------------------
     ##
     @property
-    def site_types(self):
+    def site_types(self) -> list[str]:
         """
         Returns a list of the unique site types associated 
         with this protein. There will be no duplicates here.        
@@ -2127,7 +2309,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def site(self, position, safe=True):
+    def site(self, position: int, safe: bool = True) -> list[Site]:
         """
         Returns the list of sites that are found at a given position. 
         Note that - in general site() should be used to retrieve sites 
@@ -2172,7 +2354,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def add_site(self, position, site_type, symbol=None, value=None, attributes=None):
+    def add_site(self, position: int, site_type: str, symbol: str | None = None, value: float | None = None, attributes: dict[str, Any] | None = None) -> None:
         """
         Function that adds a site to a specific position in the sequence. 
         Sites are indexed by residue position, and multiple sites can 
@@ -2233,7 +2415,7 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##        
-    def remove_site(self, site_object, safe=True):
+    def remove_site(self, site_object: Site | None, safe: bool = True) -> None:
         """
         Function that removes a given site from the protein based on the
         passed site object. If the passed site does not exist or is not 
@@ -2262,7 +2444,7 @@ class Protein:
         """
 
         if not isinstance(site_object, Site):
-            if safe is False:
+            if not safe:
                 return 
             else:
                 raise ProteinException('site_object was not a Site, but safe=True.')
@@ -2272,7 +2454,7 @@ class Protein:
         site_position = site_object.position
 
         if site_position not in self._sites:
-            if safe is False:
+            if not safe:
                 return
             else:
                 raise ProteinException(f'Site object is at position {site_position} but no sites were found in protein {self.unique_ID} at this position')
@@ -2282,8 +2464,10 @@ class Protein:
         # on identity rather than equality
         idx = next((i for i, s in enumerate(self._sites[site_position]) if s is site_object), None)
         if idx is not None:
-            
-            self.proteome.__decrement_site_types(site_object.site_type)
+
+            # name-mangled hook: inside class Protein this resolves to
+            # Proteome._Protein__decrement_site_types, which mypy cannot see
+            self.proteome.__decrement_site_types(site_object.site_type)  # type: ignore[attr-defined]
 
             # remove object
             del self._sites[site_position][idx]
@@ -2298,7 +2482,16 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_sites_by_position(self, position, wiggle = 0, return_list=False):
+    @overload
+    def get_sites_by_position(self, position: int, wiggle: int = ..., return_list: Literal[False] = ...) -> dict[int, list[Site]]: ...
+
+    @overload
+    def get_sites_by_position(self, position: int, wiggle: int = ..., *, return_list: Literal[True]) -> list[Site]: ...
+
+    @overload
+    def get_sites_by_position(self, position: int, wiggle: int = ..., return_list: bool = ...) -> dict[int, list[Site]] | list[Site]: ...
+
+    def get_sites_by_position(self, position: int, wiggle: int = 0, return_list: bool = False) -> dict[int, list[Site]] | list[Site]:
         """
         Get all sites at a specific position
 
@@ -2336,7 +2529,16 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_sites_by_range(self, start, end, wiggle = 0, return_list=False):
+    @overload
+    def get_sites_by_range(self, start: int, end: int, wiggle: int = ..., return_list: Literal[False] = ...) -> dict[int, list[Site]]: ...
+
+    @overload
+    def get_sites_by_range(self, start: int, end: int, wiggle: int = ..., *, return_list: Literal[True]) -> list[Site]: ...
+
+    @overload
+    def get_sites_by_range(self, start: int, end: int, wiggle: int = ..., return_list: bool = ...) -> dict[int, list[Site]] | list[Site]: ...
+
+    def get_sites_by_range(self, start: int, end: int, wiggle: int = 0, return_list: bool = False) -> dict[int, list[Site]] | list[Site]:
         """
         Get all sites within a certain range.
 
@@ -2391,7 +2593,7 @@ class Protein:
                 return_dict[j] = list(self._sites[j])
 
 
-        if return_list is True:
+        if return_list:
             # the list comprehension here flattens the returned list
             return [i for sublist in list(return_dict.values()) for i in sublist]
         else:
@@ -2400,7 +2602,16 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_sites_by_type(self, site_types, return_list=False):
+    @overload
+    def get_sites_by_type(self, site_types: str | list[str], return_list: Literal[False] = ...) -> dict[int, list[Site]]: ...
+
+    @overload
+    def get_sites_by_type(self, site_types: str | list[str], return_list: Literal[True]) -> list[Site]: ...
+
+    @overload
+    def get_sites_by_type(self, site_types: str | list[str], return_list: bool) -> dict[int, list[Site]] | list[Site]: ...
+
+    def get_sites_by_type(self, site_types: str | list[str], return_list: bool = False) -> dict[int, list[Site]] | list[Site]:
         """
         Get a set of sites that match a specified site-type.
 
@@ -2435,7 +2646,7 @@ class Protein:
 
         return_dict = self.__site_by_type_internal(self._sites, site_types)
 
-        if return_list is True:
+        if return_list:
 
             # the list comprehension here flattens the returned list
             return [i for sublist in list(return_dict.values()) for i in sublist]
@@ -2446,7 +2657,16 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def get_sites_by_type_and_range(self, site_types, start, end, wiggle=0, return_list=False):
+    @overload
+    def get_sites_by_type_and_range(self, site_types: str | list[str], start: int, end: int, wiggle: int = ..., return_list: Literal[False] = ...) -> dict[int, list[Site]]: ...
+
+    @overload
+    def get_sites_by_type_and_range(self, site_types: str | list[str], start: int, end: int, wiggle: int = ..., *, return_list: Literal[True]) -> list[Site]: ...
+
+    @overload
+    def get_sites_by_type_and_range(self, site_types: str | list[str], start: int, end: int, wiggle: int = ..., return_list: bool = ...) -> dict[int, list[Site]] | list[Site]: ...
+
+    def get_sites_by_type_and_range(self, site_types: str | list[str], start: int, end: int, wiggle: int = 0, return_list: bool = False) -> dict[int, list[Site]] | list[Site]:
         """
         Returns a set of sites that match both a type of interest and are 
         found in the range provided. 
@@ -2501,7 +2721,13 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def __site_by_type_internal(self, indict, site_types, return_list=False):
+    @overload
+    def __site_by_type_internal(self, indict: dict[int, list[Site]], site_types: str | list[str], return_list: Literal[False] = ...) -> dict[int, list[Site]]: ...
+
+    @overload
+    def __site_by_type_internal(self, indict: dict[int, list[Site]], site_types: str | list[str], return_list: bool) -> dict[int, list[Site]] | list[Site]: ...
+
+    def __site_by_type_internal(self, indict: dict[int, list[Site]], site_types: str | list[str], return_list: bool = False) -> dict[int, list[Site]] | list[Site]:
         """
         Internal function that allows a subset of sites to be selected 
         based  on the passed site_type(s).
@@ -2541,7 +2767,7 @@ class Protein:
         # of strings so one or more sity_types can be passed
         site_types = general_utilities.string_to_list_of_strings(site_types)
 
-        return_dict = {}
+        return_dict: dict[int, list[Site]] = {}
 
         # for each key (which reflects a site position in the passed dictionary)
         # note we walk the positions in order so results are sorted N- to 
@@ -2564,7 +2790,7 @@ class Protein:
                             return_dict[i] = [site_object]
 
 
-        if return_list is True:
+        if return_list:
 
             # the list comprehension here flattens the returned list
             return [i for sublist in list(return_dict.values()) for i in sublist]
@@ -2574,13 +2800,13 @@ class Protein:
 
     ## ------------------------------------------------------------------------
     ##
-    def __repr__(self):             
+    def __repr__(self) -> str:
         return f"| Protein: {self.unique_ID} - L={int(self._len)}, #t={len(self._tracks)}, #d={len(self._domains)}, #s={sum(len(v) for v in self._sites.values())}, #a={len(self._attributes)} |"
         
 
 
     ## ------------------------------------------------------------------------
     ##
-    def __len__(self):             
+    def __len__(self) -> int:
         return self._len
         
