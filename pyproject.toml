@@ -64,7 +64,7 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 namespaces = true
-where = ["."]
+where = ["src"]
 include = ["shephard", "shephard.*"]  # Discover all sub-packages inside the main package
 
 [tool.setuptools.package-data]
@@ -76,15 +76,46 @@ shephard = [
     "data/**/*",
 ]
 
+[tool.setuptools.exclude-package-data]
+# the data/**/* glob above also picks up byte-compiled files if any of the 
+# data directories has a (git-ignored) __pycache__ in it
+shephard = [
+    "**/__pycache__/*",
+]
+
 [tool.pytest.ini_options]
-testpaths = ["shephard/tests"]
+testpaths = ["src/shephard/tests"]
+
+# mypy configuration - SHEPHARD ships a py.typed marker, so the package itself
+# must pass in strict mode. Running `mypy` with no arguments checks the package.
+# The tests are not annotated, and nor are the scripts that live outside the
+# package, so these are excluded (which means `mypy .` checks the package too)
+[tool.mypy]
+strict = true
+files = ["src/shephard"]
+exclude = [
+    "/tests/",
+    "^build/",
+    "^demo/",
+    "^devtools/",
+    "^docs/",
+    "^helper_code/",
+    "^third_party_tools/",
+    "^tutorials_and_examples/",
+]
+
+[[tool.mypy.overrides]]
+# third-party packages that do not ship type information, plus versioningit,
+# which is only needed to build SHEPHARD and so is usually not installed
+module = ["protfasta.*", "metapredict.*", "sparrow.*", "versioningit.*"]
+ignore_missing_imports = true
 
 [tool.coverage.run]
 omit = [
     # the tests themselves
     "*/tests/*",
     # the versioningit-generated file
-    "shephard/_version.py",
+    "src/shephard/_version.py",
 ]
 
 # tox configuration - lets the full test suite be run against every supported
@@ -114,7 +145,9 @@ extras = ["test"]
 commands = [["pytest", "--cov=shephard", "--cov-report=term-missing", "--cov-report=xml", {replace = "posargs", extend = true, default = []}]]
 
 [tool.versioningit]
-default-version = "1+unknown"
+# used when the version cannot be worked out from git (e.g. a source archive
+# with no git history). Note this is deliberately lower than any real release
+default-version = "0.0.0+unknown"
 
 [tool.versioningit.format]
 distance = "{base_version}+{distance}.{vcs}{rev}"
@@ -126,7 +159,9 @@ distance-dirty = "{base_version}+{distance}.{vcs}{rev}.dirty"
 method = "git"  # <- The method name
 # Parameters to pass to the method:
 match = ["*"]
-default-tag = "1.0.0"
+# used when the git history has no tags (e.g. a shallow clone); again lower
+# than any real release, so such an install never looks newer than one
+default-tag = "0.0.0"
 
 [tool.versioningit.write]
-file = "shephard/_version.py"
+file = "src/shephard/_version.py"

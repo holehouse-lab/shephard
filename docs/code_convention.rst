@@ -111,13 +111,22 @@ The sequence utilities module is, analagous to the general utilities module, a p
 sequence_tools (``shephard.tools.sequence_tools``)
 ......................................................
 
-The sequence tools module contains a set of sequence manipulation functions (where sequences here are just strings) that may be of general use, both inside and outside SHEPHARD. Just as the ``shephard.domain_tools`` is designed to work in a domain-focusse way, the sequence tools module is meant to work with sequence (`str`) focussed way. 
+The sequence tools module contains a set of sequence manipulation functions (where sequences here are just strings) that may be of general use, both inside and outside SHEPHARD. Just as the ``shephard.tools.domain_tools`` module is designed to work in a domain-focusse way, the sequence tools module is meant to work with sequence (`str`) focussed way. 
 
 
 exceptions (``shephard.exceptions``)
 ........................................
 
-The SHEPHARD exceptions class allows customizable exceptions to be defined. In general we are trying to keep these exceptions somewhat limited in number, but they enable more specific error handling in complex pipelines.
+The SHEPHARD exceptions module allows customizable exceptions to be defined. In general we are trying to keep these exceptions somewhat limited in number, but they enable more specific error handling in complex pipelines.
+
+Every SHEPHARD exception inherits from ``ShephardException``, so ``except ShephardException:`` catches any error SHEPHARD raises deliberately. The specific exceptions are:
+
+* ``ProteomeException``, ``ProteinException``, ``DomainException``, ``SiteException`` and ``TrackException`` - raised by the corresponding classes (e.g. a Site position that falls outside the protein, or a Track whose length does not match the sequence).
+* ``InterfaceException`` - raised by the ``interfaces`` (``si_*``) modules, e.g. a file that cannot be found or parsed, an invalid delimiter, or a malformed annotation dictionary.
+* ``APIException`` - raised by the ``apis`` modules, e.g. a FASTA file that cannot be read, a failed UniProt request, or a missing optional dependency (metapredict or sparrow).
+* ``UtilitiesException`` - raised by the utility modules and some tools.
+
+As a rule, public SHEPHARD functions should never let a raw Python error (``KeyError``, ``TypeError``, ``ValueError``, ``IndexError`` and so on) escape in response to bad input; instead the input should be validated and a SHEPHARD exception with an informative message raised.
 
 
 Contributing to SHEPHARD
@@ -127,13 +136,21 @@ Contributing to SHEPHARD
 
 How to write a new API
 ..........................
-TO DO
+APIs (in ``shephard.apis``) connect SHEPHARD to external tools and resources. While each API is different, the existing ones (``metapredict_api``, ``albatross_api`` and the UniProt functions in ``uniprot``) follow a common set of conventions that new APIs should also follow:
+
+* **Name the module** ``<tool>_api.py`` (e.g. ``metapredict_api``), so it cannot clash with the package it wraps, and import it in ``src/shephard/apis/__init__.py``.
+* **Never make an external package a hard dependency.** Do not import the external package at the top of the module; instead import it inside a small ``_check_<tool>()`` function that is called at the start of every public function, and which raises an informative ``APIException`` (including the ``pip install`` command) if the package is missing. This keeps ``import shephard.apis`` fast and means SHEPHARD works for people who never use your API.
+* **Take a Proteome (or Protein) as the first argument** and check its type with ``interfaces.interface_tools.check_proteome()`` / ``check_protein()``.
+* **Wrap errors from the external tool** in an ``APIException`` (``raise APIException(...) from e``), so users can rely on ``except ShephardException:``.
+* **Support** ``safe`` **and** ``verbose`` **keywords** with the same meaning as elsewhere in SHEPHARD, and when ``safe=True`` check for problems (e.g. an annotation that already exists) *before* adding anything, so that a failure never leaves a Proteome half-annotated.
+* **Prefix or name annotations clearly** (e.g. ``IDR``, ``disorder``, ``uniprot_domain``) and document the names, so users can tell where each annotation came from.
+* **Write tests** that run without the external tool installed (by monkeypatching the call into the tool, see ``test_api_uniprot_annotation.py``), and mark any tests that need the tool (or the network) so they are skipped when it is not available.
 
 
 How to write tests
 ..........................
 
-For any new code added to SHEPHARD, a collection of tests to ensure appropriate behaviour when both valid and invalid data are passed is essential. Tests in SHEPHARD are dealt with using PyTest, and test data (to be read in) can be stored in the ``shephard/data/test_data`` directory, which SHEPHARD provides easy access to via an internal function. As an example, below we walk through how to create a new test for some new hypothetical function defined in ``tools.domain_tools`` that takes in a SHEPHARD domain and returns the domain length.
+For any new code added to SHEPHARD, a collection of tests to ensure appropriate behaviour when both valid and invalid data are passed is essential. Tests in SHEPHARD are dealt with using PyTest, and test data (to be read in) can be stored in the ``src/shephard/data/test_data`` directory, which SHEPHARD provides easy access to via an internal function. As an example, below we walk through how to create a new test for some new hypothetical function defined in ``tools.domain_tools`` that takes in a SHEPHARD domain and returns the domain length.
 
 
 Firstly, we'll define our new function to make this complete transparent
@@ -158,19 +175,19 @@ Firstly, we'll define our new function to make this complete transparent
 	return len(domain)
 
 
-Having defined this function, we move into the directory ``shephard/data/test_data``. We could EITHER create new files for our tests, or take avantage of some of the existing test data. To make things simple and reproducible we'll use two files that already exist:
+Having defined this function, we move into the directory ``src/shephard/data/test_data``. We could EITHER create new files for our tests, or take avantage of some of the existing test data. To make things simple and reproducible we'll use two files that already exist:
 
 * ``testset_1.fasta`` - which contains a set of FASTA files in UniProt format, and 
 
 * ``TS1_domains_idr.tsv`` - where TS1 = testset_1, and is a SHEPHARD-compliant Domains file with a set of IDRs
 
-Having established the data we're going to use for our test, we next need to create a test file. To do this we move into ``shephard/tests/`` and we create a new file called ``test_calculate_domain_lengths.py``. A couple of points - in general we recommend creating new files for any new features added, in part because this makes debugging easier. Secondly, test modules MUST start with the name ``test_``.
+Having established the data we're going to use for our test, we next need to create a test file. To do this we move into ``src/shephard/tests/`` and we create a new file called ``test_calculate_domain_lengths.py``. A couple of points - in general we recommend creating new files for any new features added, in part because this makes debugging easier. Secondly, test modules MUST start with the name ``test_``.
 
-Once we've created our new file (``test_calculated_domain_lengths.py``) we next are going to create a function that tests our function, and put the following code in that function.
+Once we've created our new file (``test_calculate_domain_lengths.py``) we next are going to create a function that tests our function, and put the following code in that function.
 
 .. code-block:: python
 
-    # file test_calculated_domain_lengths.py
+    # file test_calculate_domain_lengths.py
 
     # must import pytest
     import pytest
@@ -203,7 +220,7 @@ Once we've created our new file (``test_calculated_domain_lengths.py``) we next 
 	interfaces.si_domains.add_domains_from_file(P, domain_file)
 
 
-        # we manually looked in the TS1_domains.idr.tsv file and found a protein
+        # we manually looked in the TS1_domains_idr.tsv file and found a protein
         # where the 1st domain length is KNOWN. The test we're going to write is to
         # to make sure the function can reproduce this 'known' domain length.
         TEST_ID='O00401'
@@ -255,7 +272,7 @@ This is the basics for getting tests up and running, but, of course, right now t
     from shephard.exceptions import ProteinException
 
     with pytest.raises(ProteinException):
-        # some function you EXCEPT to raise a ProteinException
+        # some function you EXPECT to raise a ProteinException
 
   
 In the psuedocode above, we import the ProteinException class (an exception defined by SHEPHARD) and then using the ``with`` syntax run a statement which says, *"if the function raises ProteinException then this passes, else this is considered a failure"*. This type of exception-checking can be EXTREMELY useful for ensuring your code is robust to unexpected input.
@@ -264,7 +281,7 @@ In the psuedocode above, we import the ProteinException class (an exception defi
 Testing across Python versions
 ................................
 
-Running ``pytest`` tests SHEPHARD against whichever Python you happen to be using. Because SHEPHARD supports Python 3.10 through 3.14, we also provide a `tox <https://tox.wiki/>`_ configuration (in ``pyproject.toml``) that builds the package and runs the full test suite against each of those versions in an isolated environment. This is the same matrix CI runs, so it is a good way to catch a version-specific problem before pushing.
+Running ``pytest`` tests SHEPHARD against whichever Python you happen to be using. Because SHEPHARD supports Python 3.10 through 3.14, we also provide a `tox <https://tox.wiki/>`_ configuration (in ``pyproject.toml``) that builds the package and runs the full test suite against each of those versions in an isolated environment. These are the same Python versions CI tests against (CI runs ``pytest`` directly on Ubuntu for each version, plus Python 3.12 on macOS), so it is a good way to catch a version-specific problem before pushing.
 
 .. code-block:: bash
 
@@ -283,6 +300,6 @@ Anything after a ``--`` is passed straight through to pytest, so the usual pytes
 
     tox -e py312 -- -v -k uniprot
 
-Note that tox will skip (and report) any interpreter that is not installed on your machine rather than failing the run, so you do not need all five Pythons locally. Finally, ``tox -e coverage`` runs the suite with coverage reporting, exactly as CI does.
+Note that tox will skip (and report) any interpreter that is not installed on your machine rather than failing the run, so you do not need all five Pythons locally. Finally, ``tox -e coverage`` runs the suite with coverage reporting, as CI does.
 
 

@@ -1,9 +1,9 @@
 
 # avoid
-shephard/tests/output_test/*
-shephard/tests/output_test/track_random_vals.tsv
-shephard/tests/test_scratchpad.ipynb
-shephard/_version.py
+src/shephard/tests/output_test/*
+src/shephard/tests/output_test/track_random_vals.tsv
+src/shephard/tests/test_scratchpad.ipynb
+src/shephard/_version.py
 
 
 # Byte-compiled / optimized / DLL files
@@ -115,3 +115,7 @@ ENV/
 
 # mypy
 .mypy_cache/
+
+# data downloaded, and files written, when the example notebooks are run
+shephard-data/
+third_party_tools/domainmapper/shprd_domains_test_data.tsv

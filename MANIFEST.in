@@ -3,6 +3,14 @@ include MANIFEST.in
 include CHANGELOG.md
 include CITATION.cff
 
-graft shephard
+graft src/shephard
 
 global-exclude *.py[cod] __pycache__ *.so
+
+# graft takes everything under src/shephard, tracked by git or not, so keep
+# editor/OS droppings, notebooks and the files the tests write out of a build
+global-exclude .DS_Store *~
+prune src/shephard/tests/.ipynb_checkpoints
+exclude src/shephard/tests/*.ipynb
+recursive-exclude src/shephard/tests/output_test *
+include src/shephard/tests/output_test/readme.md

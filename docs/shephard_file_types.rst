@@ -22,11 +22,20 @@ Parsing behavior
 The file readers are intentionally robust:
 
 * Lines whose first non-whitespace character is ``#`` are treated as comments and skipped, so files can be self-documenting.
-* Blank / whitespace-only lines are ignored.
-* Any single-character (or multi-character) field delimiter can be supplied via the ``delimiter`` argument; the default is a tab. The colon (``:``) is reserved for splitting attribute ``key:value`` pairs and therefore cannot be used as the field delimiter.
-* By default (``skip_bad=True``) malformed lines are skipped with a warning rather than aborting the whole read; up to the first handful of errors are reported so that a wholly-incorrect file does not produce gigabytes of error text.
-* The ``safe`` flag controls what happens for *valid* lines that cannot be applied (for example a Site whose position falls outside the protein, or a Track whose length does not match the sequence): with ``safe=True`` an exception is raised, with ``safe=False`` the offending annotation is skipped (and reported when ``verbose=True``).
-* When reading into an existing Proteome, only lines whose ``unique_ID`` matches a protein already in the Proteome are parsed, which makes annotating a subset of a large Proteome efficient.
+* Blank / whitespace-only lines are ignored, as are lines that hold nothing but delimiters (e.g. the empty rows a spreadsheet program writes as ``,,,,``).
+* Any single-character (or multi-character) field delimiter can be supplied via the ``delimiter`` argument; the default is a tab. For Sites, Domains, Protein attribute and Proteins files the colon (``:``) is reserved for splitting attribute ``key:value`` pairs and therefore cannot appear in the field delimiter (this is checked when files are both read and written). Tracks files carry no attributes, so there the colon is allowed.
+* Files are read (and written) as UTF-8 text. A UTF-8 byte-order mark, which spreadsheet programs such as Excel often add when saving text files, is removed automatically (from the start of any line, so files that have been joined together are read correctly too). Compressed files (e.g. ``.gz``), Excel workbooks (``.xlsx``), and files that are not valid UTF-8 are rejected with an informative ``InterfaceException``.
+* Empty fields at the end of a line are ignored, so files exported from a spreadsheet program - which pads short rows with trailing delimiters - can be read directly. An empty required field in the middle of a line (a position, a value, or one of the text fields listed below) is still an error, as it would otherwise silently shift the columns; an empty attribute field is simply ignored. The same goes for a line that starts with the delimiter: its unique_ID is empty, so it is malformed.
+* By default (``skip_bad=True``) malformed lines are skipped with a warning rather than aborting the whole read. Note that at most 10 malformed lines are skipped: an eleventh raises an ``InterfaceException`` and aborts the read even with ``skip_bad=True``, so that a wholly-incorrect file does not produce gigabytes of error text. With ``skip_bad=False`` the first malformed line raises an ``InterfaceException``.
+* A line whose required text fields (the unique_ID, domain type, site type, track name or protein sequence) are empty is treated as malformed.
+* The ``safe`` flag controls what happens for *valid* lines that cannot be applied. With ``safe=True`` an exception is raised. With ``safe=False``, an annotation that is invalid (for example a Site whose position falls outside the protein, or a Track whose length does not match the sequence) is skipped (and reported when ``verbose=True``), while an annotation that already exists (a Domain of the same type at the same position, a Track with the same name, or an attribute with the same name) is over-written.
+* When reading into an existing Proteome, only lines whose ``unique_ID`` matches a protein already in the Proteome are parsed, which makes annotating a subset of a large Proteome efficient (this does not apply to Proteins files, which add new proteins). If a file contains annotation lines but none of them match a protein in the Proteome - almost always a sign that the unique_IDs in the file and the Proteome do not match - a warning is printed (when ``verbose=True``).
+
+Attributes are written as ``key:value`` pairs, and each pair is split on the **first** colon, so a value may itself contain colons (for example ``evidence:ECO:0000269|PubMed:25732823`` or ``url:https://www.uniprot.org``). A key cannot contain a colon, so when files are written any colon in a key is replaced with a dash. Similarly, any occurrence of the field delimiter (or a newline) in a key, a value, a unique_ID, a domain type, a site type, a symbol (including the symbols in a symbols Track) or a track name is replaced when files are written, so every file SHEPHARD writes can be read back in. The one thing that cannot be written is a symbols Track with an empty (or whitespace-only) symbol. Such a Track is skipped (everything else is still written) and a warning tells you how many Tracks were left out and which; use a placeholder symbol such as ``-`` instead. A few names could never be read back in, so SHEPHARD refuses them (with an exception) when they're assigned rather than when a file is written: a unique_ID that starts with ``#`` (the line would be read as a comment) or that starts or ends with whitespace, and an attribute name that is empty or that starts or ends with whitespace. An attribute entry with no colon, or with an empty key, is treated as malformed. If the same key appears more than once on a line the last value is kept.
+
+.. note::
+
+   Versions of SHEPHARD before 0.2.5 split attributes on every colon (so ``url:https://www.uniprot.org`` was read as ``url:https``), and replaced colons in attribute values with dashes when writing. Files written by 0.2.5 or later that contain colons in attribute values will therefore be read incorrectly by older versions.
 
 
 Sites files
@@ -47,8 +56,8 @@ Here:
 * :code:`Unique_ID` is a unique identifier for a protein that will be used to cross reference this site to a specific protein in the Proteome. We recommend uniprot IDs for naturally occurring proteins.
 * :code:`position` is the position in the protein this site is found (noting that the first position in a protein is position 1)
 * :code:`site type` is a free-form string that describes the type of the site. This can be anything, and is used for site selection in SHEPHARD
-* :code:`symbol` is some kind of symbolic information that is ascribed to the site. Because this is a required field, if no symbolic information makes sense simply include a dash here.
-* :code:`value` is some kind of numerical information that is ascribed to the site. Because this is a required field, if no numerical information makes sense simply set this to 1
+* :code:`symbol` is some kind of symbolic information that is ascribed to the site. Because this is a required field, if no symbolic information makes sense write ``None`` here, which is read in as ``None`` (i.e. no symbol).
+* :code:`value` is some kind of numerical information that is ascribed to the site. Because this is a required field, if no numerical information makes sense write ``None`` here, which is read in as ``None`` (i.e. no value).
 * Note that a Site whose symbol or value is unset (``None``) is written out as the literal string ``None`` in that column, and is read back in as ``None`` again, so Sites round-trip through a Sites file unchanged.
 * :code:`key:value` the remainder of the file is made up of key:value pairs which allow arbitrary metadata to be associated with each site. The colon ':' character splits two strings, where the first is a key and second a value. These become accessible via the site's :code:`attributes` properties.
 
@@ -82,7 +91,7 @@ The format of a track file is as follows:
 
 .. code-block:: 
 		   
-   Unique_ID     track_name    v1     v2     v2    ...   vn
+   Unique_ID     track_name    v1     v2     v3    ...   vn
 
 Here:
 
@@ -101,9 +110,9 @@ Note that, unlike Sites, Domains, and Proteins, Track files do not carry attribu
 Protein attribute files
 -------------------------
 
-Domain attribute files are tab-separated files where each line represents a collection of attributes that can be assigned to a given protein. Protein attributes are useful for metadata that has no specific sequence-positional relevance, such as sub-cellular localization, GO annotation, concentration etc.
+Protein attribute files are tab-separated files where each line represents a collection of attributes that can be assigned to a given protein. Protein attributes are useful for metadata that has no specific sequence-positional relevance, such as sub-cellular localization, GO annotation, concentration etc.
 
- The format of a protein attribute file is as follows: 
+The format of a protein attribute file is as follows: 
 
 .. code-block:: 
 		   
@@ -112,16 +121,16 @@ Domain attribute files are tab-separated files where each line represents a coll
 Here:
 
 * :code:`Unique_ID` is a unique identifier for a protein that will be used to cross reference this set of attributes to a specific protein in the Proteome. We recommend uniprot IDs for naturally occurring proteins. 
-* :code:`key:value` the remainder of the file is made up of key:value pairs which allow arbitrary metadata to be associated with each protein. The colon ':' character splits two strings, where the first is a key and second a value. These become accessible via the Protein's :code:`attributes` properties. 
+* :code:`key:value` the remainder of the file is made up of key:value pairs which allow arbitrary metadata to be associated with each protein. The colon ':' character splits two strings, where the first is a key and second a value. These become accessible via the Protein's :code:`attributes` properties. A line with a unique_ID but no attributes is ignored.
 
 
 Protein files
 -------------------------
 
-For consistency, SHEPHARD also allows entire proteins to be read/written via Protein files which follows the same structure as the other SHEPHARD interface files. In general our suggested workflow for analysis/annotation involves keep protein sequence information within FASTA files and then storing protein annotations in the various SHEPHARD files listed above. However, it can be useful to distribute sequence information with attributes and other identifying information directly connected in a single file, so the Protein filke read/write functions enable this.
+For consistency, SHEPHARD also allows entire proteins to be read/written via Protein files which follows the same structure as the other SHEPHARD interface files. In general our suggested workflow for analysis/annotation involves keep protein sequence information within FASTA files and then storing protein annotations in the various SHEPHARD files listed above. However, it can be useful to distribute sequence information with attributes and other identifying information directly connected in a single file, so the Protein file read/write functions enable this.
 
 
- The format of a protein attribute file is as follows: 
+The format of a protein file is as follows: 
 
 .. code-block:: 
 		   
@@ -132,5 +141,12 @@ Here:
 * :code:`Unique_ID` is a unique identifier for a protein that will be used to cross reference this set of attributes to a specific protein in the Proteome. We recommend uniprot IDs for naturally occurring proteins.
 * :code:`name` is the protein name (i.e. information associated with the name field in the Protein object)
 * :code:`sequence` is the amino acid sequence of the protein		
-* :code:`key:value` the remainder of the file is made up of key:value pairs which allow arbitrary metadata to be associated with each protein. The colon ':' character splits two strings, where the first is a key and second a value. These become accessible via the Protein's :code:`attributes` properties. 
+* :code:`key:value` the remainder of the file is made up of key:value pairs which allow arbitrary metadata to be associated with each protein. The colon ':' character splits two strings, where the first is a key and second a value. These become accessible via the Protein's :code:`attributes` properties.
 
+Note that each unique_ID can appear only once in a Proteins file; a duplicate unique_ID raises an ``InterfaceException`` that is not covered by ``skip_bad``.
+
+
+Domain attribute files
+-------------------------
+
+The ``si_domains.add_domain_attributes_from_file()`` function does not use a separate file format; instead it reads a standard Domains file (see above). Each domain in the file is matched to an existing Domain in the Proteome by its unique_ID, start, end, and domain type. The attributes of a matched domain are added to the existing Domain, while a domain that does not match an existing Domain is added as a new Domain (unless ``add_new=False``).

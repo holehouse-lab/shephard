@@ -1,6 +1,6 @@
 Tools
 =================
-SHEPHARD ships with a collection of stateless helper functions ("tools") for analyzing, constructing, and manipulating annotations. These live under the ``shephard.tools`` sub-package, organized by the object they primarily operate on. Tools never silently mutate the objects passed to them unless explicitly documented to do so; most return new data structures (lists, dictionaries, vectors) that you can then add to a Proteome via the relevant ``interfaces`` function.
+SHEPHARD ships with a collection of stateless helper functions ("tools") for analyzing, constructing, and manipulating annotations. These live under the ``shephard.tools`` sub-package, organized by the object they primarily operate on. Tools never silently mutate the objects passed to them unless explicitly documented to do so; most return new data structures (lists, dictionaries, vectors) that you can then add to a Proteome. Check the documentation of each function for the format it returns: for example, ``domain_tools.build_domains_from_track_values()`` returns a domains dictionary that can be passed straight to ``si_domains.add_domains_from_dictionary()``, whereas ``site_tools.build_site_density_vector()`` returns a list of values for a single protein and ``track_tools.build_track_from_domains()`` returns a dictionary mapping unique_IDs to lists of symbols, both of which are added with ``Protein.add_track()``.
 
 
 Attribute tools

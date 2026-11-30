@@ -15,7 +15,7 @@
 # Incase the project was not installed
 import os
 import sys
-sys.path.insert(0, os.path.abspath('..'))
+sys.path.insert(0, os.path.abspath('../src'))
 
 import shephard
 
@@ -26,10 +26,11 @@ project = 'shephard'
 copyright = ("2019-2026, Garrett Ginell and Alex Holehouse. Developed by the Holehouse lab")
 author = 'Garrett Ginell and Alex Holehouse'
 
-# The short X.Y version
-version = ''
-# The full version, including alpha/beta/rc tags
-release = ''
+# The full version, including alpha/beta/rc tags (taken from the installed
+# package, so the docs always report the version they were built from)
+release = shephard.__version__
+# The short X.Y.Z version (i.e. without any local/dev suffix)
+version = release.split('+')[0]
 
 
 # -- General configuration ---------------------------------------------------
@@ -47,8 +48,6 @@ extensions = [
     'sphinx.ext.mathjax',
     'sphinx.ext.viewcode',
     'sphinx.ext.napoleon',
-    'sphinx.ext.intersphinx',
-    'sphinx.ext.extlinks',
 ]
 
 #
@@ -182,7 +181,7 @@ man_pages = [
 #  dir menu entry, description, category)
 texinfo_documents = [
     (master_doc, 'shephard', 'shephard Documentation',
-     author, 'shephard', 'Sequence-based Hierachical and Extendable Platform for High-throughput Analysis of Region of Disorder',
+     author, 'shephard', 'Sequence-based Hierarchical and Extendable Platform for High-throughput Analysis of Regions of Disorder',
      'Miscellaneous'),
 ]
 

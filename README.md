@@ -1,8 +1,8 @@
 SHEPHARD
 ==============================
-#### Sequence-based Hierarchical and Extendable Platform for High-throughput Analysis of Region of Disorder
+#### Sequence-based Hierarchical and Extendable Platform for High-throughput Analysis of Regions of Disorder
 
-### Current major version: 0.2.3 (July 2026)
+### Current version: 0.2.5 (November 2026)
 
 [//]: # (Badges)
 [![CI](https://github.com/holehouse-lab/shephard/actions/workflows/ci.yml/badge.svg)](https://github.com/holehouse-lab/shephard/actions/workflows/ci.yml)
@@ -20,14 +20,14 @@ SHEPHARD
 SHEPHARD is a Python toolkit for integrative proteome-wide analysis. It was written by Garrett Ginell and Alex Holehouse.
 
 SHEPHARD enables you to read in protein sequence data and annotate it with different types of sequence annotations (Sites, Domains, and Tracks).
-  
+
 
 ## Installation
 Copy and paste into your terminal:
 
 	pip install shephard
 
-This installs the current stable release candidate from PyPi. SHEPHARD is pure Python and requires Python 3.10 or higher; the only runtime dependencies are [numpy](https://numpy.org/) and [protfasta](https://protfasta.readthedocs.io/), both installed automatically.
+This installs the current stable release from PyPI. SHEPHARD is pure Python and requires Python 3.10 or higher; the only runtime dependencies are [numpy](https://numpy.org/) and [protfasta](https://protfasta.readthedocs.io/), both installed automatically.
 
 #### Installation from GitHub
 
@@ -48,7 +48,7 @@ Examples and Google Colab tutorials can be found here:
 
 [https://github.com/holehouse-lab/shephard-colab](https://github.com/holehouse-lab/shephard-colab)
 
-Runnable demo notebooks also ship with the package in [`demo/`](demo/), including a [walkthrough of the UniProt API](demo/uniprot/uniprot_api_examples.ipynb).
+This repository also includes a set of worked, runnable notebooks: short focused examples and tutorials in [`tutorials_and_examples/`](tutorials_and_examples/), and complete demo analyses in [`demo/`](demo/) (including a [walkthrough of the UniProt API](demo/uniprot/uniprot_api_examples.ipynb)). If you are new to SHEPHARD, the [tutorials and examples readme](tutorials_and_examples/readme.md) suggests an order in which to work through them.
 
 ## Status
 SHEPHARD is fully released and in active use, and the SHEPHARD paper is out in *Bioinformatics*.

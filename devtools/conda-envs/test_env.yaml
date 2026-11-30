@@ -1,16 +1,18 @@
-name: test
-channels:
+# Minimal conda environment for running the SHEPHARD test suite. The testing
+# packages mirror the 'test' extra in pyproject.toml. No channels are given, so
+# your global conda configuration is used.
+#
+# Once the environment exists and is active, install SHEPHARD into it from the
+# root of the repository with:
+#
+#   pip install -e .
+#
+name: shephard_test
 dependencies:
     # Base depends
-  - python
+  - python>=3.10
   - pip
 
     # Testing
-  - pytest
+  - pytest>=6.1.2
   - pytest-cov
-  - codecov
-
-    # Pip-only installs
-  #- pip:
-  #  - codecov
-
