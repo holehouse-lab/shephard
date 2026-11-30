@@ -48,7 +48,7 @@ Examples and Google Colab tutorials can be found here:
 
 [https://github.com/holehouse-lab/shephard-colab](https://github.com/holehouse-lab/shephard-colab)
 
-This repository also includes a set of worked, runnable notebooks: short focussed examples and tutorials in [`tutorials_and_examples/`](tutorials_and_examples/), and complete demo analyses in [`demo/`](demo/) (including a [walkthrough of the UniProt API](demo/uniprot/uniprot_api_examples.ipynb)). If you are new to SHEPHARD, the [tutorials and examples readme](tutorials_and_examples/readme.md) suggests an order in which to work through them.
+This repository also includes a set of worked, runnable notebooks: short focused examples and tutorials in [`tutorials_and_examples/`](tutorials_and_examples/), and complete demo analyses in [`demo/`](demo/) (including a [walkthrough of the UniProt API](demo/uniprot/uniprot_api_examples.ipynb)). If you are new to SHEPHARD, the [tutorials and examples readme](tutorials_and_examples/readme.md) suggests an order in which to work through them.
 
 ## Status
 SHEPHARD is fully released and in active use, and the SHEPHARD paper is out in *Bioinformatics*.
