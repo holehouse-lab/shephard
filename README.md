@@ -2,7 +2,7 @@ SHEPHARD
 ==============================
 #### Sequence-based Hierarchical and Extendable Platform for High-throughput Analysis of Regions of Disorder
 
-### Current version: 0.2.4 (July 2026)
+### Current version: 0.2.5 (November 2026)
 
 [//]: # (Badges)
 [![CI](https://github.com/holehouse-lab/shephard/actions/workflows/ci.yml/badge.svg)](https://github.com/holehouse-lab/shephard/actions/workflows/ci.yml)
@@ -20,7 +20,7 @@ SHEPHARD
 SHEPHARD is a Python toolkit for integrative proteome-wide analysis. It was written by Garrett Ginell and Alex Holehouse.
 
 SHEPHARD enables you to read in protein sequence data and annotate it with different types of sequence annotations (Sites, Domains, and Tracks).
-  
+
 
 ## Installation
 Copy and paste into your terminal:
